@@ -1,0 +1,34 @@
+        proj_t0 = time.perf_counter()
+        # -------- 参数与参考帧准备 --------
+        num_init_pose = pose_data_q.shape[1]
+        cam_K = None
+        if cam_data_q is not None and torch.is_tensor(cam_data_q) and cam_data_q.numel() >= 6:
+            cam_K = cam_data_q[0, 0, :6].detach().cpu().tolist()
+
+        # 投影段用 CUDA 内核接管（含先验场景）：内核产出投影项的 -grad/Hess/cost/valid，
+        # 与 PyTorch Step1-4 + 系统装配逐元素等价（verify_p2dr.py 验证）。深度/角度先验仍走 torch 并融合。
+        # 下游 depth/angle 块用 proj_device/proj_dtype 作为 J 的设备/精度代理。
+        proj_device = f_q.device
+        proj_dtype = f_q.dtype
+        _cuda_ok = False
+        neg_grad_cuda = Hess_cuda = cost_raw_cuda = valid_cuda = None
+        if self.use_cuda_p2dr:
+            import direct_abs_cost_cuda
+            neg_grad_cuda, Hess_cuda, cost_raw_cuda, valid_cuda = direct_abs_cost_cuda.residual_jacobian_p2dr_cuda(
+                pose_data_q.contiguous().float(),
+                f_r.contiguous().float(),
+                f_q.contiguous().float(),
+                cam_data_q.contiguous().float(),
+                p3D.reshape(1, -1, 3).contiguous().float(),
+                c_ref.contiguous().float(),
+                c_query.contiguous().float(),
+                p2d_r.reshape(1, -1, 2).contiguous().float(),
+                visible_r.reshape(1, -1).float().contiguous(),
+            )
+            _cuda_ok = True
+            # p2d_q 在当前下游未被使用，给占位以保持返回签名一致。
+            p2d_q = torch.zeros(
+                1, num_init_pose, cost_raw_cuda.shape[-1], 2,
+                device=proj_device, dtype=proj_dtype,
+            )
+            timing['proj_ms'] = float((time.perf_counter() - proj_t0) * 1e3)

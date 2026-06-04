@@ -1,0 +1,2 @@
+    cost = DirectAbsoluteCost2()
+    cost.use_gpu_dsm = False

@@ -1,0 +1,3 @@
+            # 转换为与投影项相同的 dtype
+            angle_res = angle_r.to(dtype=proj_dtype)  # [num_init_pose, 2]
+            J_angle_rot = J_angle_rot.to(dtype=proj_dtype)  # [num_init_pose, 2, 3]

@@ -268,7 +268,7 @@ class LearnedOptimizer(BaseOptimizer):
                 with torch.no_grad():
                     post_cost_t0 = time.perf_counter()
                     _, _, _, _, _, cost_post = self.cost_fn.residual_jacobian_batch_quat(
-                        T_flat.unsqueeze(0), *args
+                        T_flat.unsqueeze(0), *args, cost_only=True
                     )
                     cost_post = cost_post.squeeze(0) if cost_post.shape[0] == 1 else cost_post
                     post_cost_ms.append(float((time.perf_counter() - post_cost_t0) * 1e3))

@@ -516,7 +516,7 @@ def generate_rotvecs_cuda_sym3d(
     # yaw_vals = torch.tensor([5,4,3,2, 1, 0, -1, -2, -3, -4, -5]).to(device)
     
     # pitch_vals = torch.tensor([11, 9, 7, 5, 3, 1, -1, -3, -5, -7, -9, -11]).to(device)
-    yaw_vals = torch.tensor([11, 9, 7, 5, 3, 1, -1, -3, -5, -7, -9, -11]).to(device)
+    yaw_vals = torch.tensor([9, 7, 5, 3, 1, -1, -3, -5, -7, -9]).to(device)
     # pitch_vals = torch.tensor([7, 5, 3, 1, -1, -3, -5, -7]).to(device)
     # yaw_vals = torch.tensor([7, 5, 3, 1, -1, -3, -5, -7]).to(device)
     pitch_vals = torch.tensor([0]).to(device)

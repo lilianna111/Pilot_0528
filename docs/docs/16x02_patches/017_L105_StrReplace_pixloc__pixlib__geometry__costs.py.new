@@ -1,0 +1,4 @@
+            depth_center_t0 = time.perf_counter()
+            timing['depth_prep_ms'] += float((depth_center_t0 - depth_t0) * 1e3)
+            if origin is not None and dd is not None:
+                center_pts_all = self._center_points_from_pose_ecef(

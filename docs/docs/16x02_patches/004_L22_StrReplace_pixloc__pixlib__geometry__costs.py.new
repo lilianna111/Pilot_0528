@@ -1,0 +1,13 @@
+            cost, w_loss_proj, _ = self.loss_fn1(cost_proj_for_selection)
+            cost = cost * valid_norm
+
+        # cost_only：cost 已与完整路径逐位一致（cost 组装不依赖任何雅可比），
+        # 后续权重/梯度/Hessian 与 FD 全部不需要，直接返回。
+        if cost_only:
+            timing['system_ms'] = float((time.perf_counter() - system_t0) * 1e3)
+            timing['total_ms'] = float((time.perf_counter() - eval_t0) * 1e3)
+            self.last_eval_timing = timing
+            return None, None, None, None, p2d_q, cost
+
+        valid_query = (valid_q & visible_q).float()
+        weight_loss_proj = w_loss_proj * valid_query

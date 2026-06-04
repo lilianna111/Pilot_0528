@@ -1,0 +1,6 @@
+    auto opts = pose_data_q.options().dtype(torch::kFloat32);
+    auto opts_d = pose_data_q.options().dtype(torch::kFloat64);
+    torch::Tensor grad = torch::zeros({B, N, 6}, opts_d);
+    torch::Tensor Hess = torch::zeros({B, N, 6, 6}, opts_d);
+    torch::Tensor cost = torch::zeros({B, N, P}, opts);
+    torch::Tensor valid = torch::zeros({B, N, P}, opts);

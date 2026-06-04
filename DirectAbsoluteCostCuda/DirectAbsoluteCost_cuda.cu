@@ -551,6 +551,8 @@ residual_jacobian_batch_quat_cuda(
         -grad, Hess, loss_avg, loss);
 }
 
+#include "p2dr_kernel.inc"
+
 // CUDA 版 optimizer_step：解 (A + λI) δ = B，并支持 mask
 torch::Tensor optimizer_step_cuda(
     torch::Tensor grad, // [B,6,1], float32
@@ -779,6 +781,7 @@ torch::Tensor optimizer_step_cuda_v3(
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
     m.def("residual_jacobian_batch_quat_cuda", &residual_jacobian_batch_quat_cuda);
+    m.def("residual_jacobian_p2dr_cuda", &residual_jacobian_p2dr_cuda);
     m.def("optimizer_step_cuda", &optimizer_step_cuda);
     m.def("optimizer_step_cuda_v2", &optimizer_step_cuda_v2);
     m.def("optimizer_step_cuda_v3", &optimizer_step_cuda_v3);

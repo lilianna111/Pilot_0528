@@ -1,0 +1,14 @@
+    // M = Jp2d(2x3) @ Jp3d(3x6)
+    float M0[6], M1[6];
+#pragma unroll
+    for (int k = 0; k < 6; k++)
+    {
+        float a = Jp3d[0 * 6 + k], bb = Jp3d[1 * 6 + k], cc = Jp3d[2 * 6 + k];
+        M0[k] = Jp2d[0] * a + Jp2d[1] * bb + Jp2d[2] * cc;
+        M1[k] = Jp2d[3] * a + Jp2d[4] * bb + Jp2d[5] * cc;
+    }
+    // Jfp2d[c,k] = Jf_x[c]*M0[k] + Jf_y[c]*M1[k]
+    float Jfp2d[32 * 6];
+    for (int c = 0; c < C; c++)
+        for (int k = 0; k < 6; k++)
+            Jfp2d[c * 6 + k] = Jf_x[c] * M0[k] + Jf_y[c] * M1[k];

@@ -1,0 +1,25 @@
+def reconstruct_cuda_cost(cost_raw, valid):
+    """按 costs.py 接入代码同样口径，由内核原始 cost(sum res^2) 重建鲁棒+归一化 cost。"""
+    cost_fn = DirectAbsoluteCost2()
+    P = cost_raw.shape[-1]
+    valid_count = valid.sum(-1, keepdim=True).clamp(min=1.0)
+    valid_norm = float(P) / valid_count
+    cost, _, _ = cost_fn.loss_fn1(cost_raw * valid)
+    return cost * valid_norm
+
+
+def main():
+    assert torch.cuda.is_available(), "需要 CUDA"
+    inp = make_inputs()
+    g_t, H_t, v_t, cost_t = run_torch_reference(inp)
+    g_c, H_c, c_c, v_c = run_cuda(inp)
+    cost_c = reconstruct_cuda_cost(c_c, v_c)
+
+    print("== A/B: PyTorch(参考) vs CUDA(p2dr 内核) ==")
+    report("grad", g_t, g_c)
+    report("Hess", H_t, H_c)
+    report("cost", cost_t, cost_c)
+    report("valid", v_t, v_c)
+    # valid 用于 failed 判定，按布尔对比
+    eq_valid = torch.equal((v_t > 0.5).cpu(), (v_c > 0.5).cpu())
+    print(f"[valid bool exact-equal] {eq_valid}")

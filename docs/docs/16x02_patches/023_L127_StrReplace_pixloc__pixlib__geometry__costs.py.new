@@ -1,0 +1,40 @@
+        if not _cuda_ok:
+            # -------- Step 1: 参考帧特征与有效 mask --------
+            # 在参考帧 2D 点 p2d_r 上插值特征，得到 [1, N, C]
+            fp_r, valid_r, _ = self.interpolate_feature_map(f_r, p2d_r)
+            valid_ref_mask = (valid_r & visible_r).to(torch.float32)  # [1, N]
+            mask = valid_ref_mask.transpose(1, 0)  # [N, 1]
+
+            fp_r = fp_r[0] * mask   # [N, C]，无效点置 0
+            p3D = p3D[0] * mask     # [N, 3]
+            fp_r = fp_r.repeat(1, num_init_pose, 1, 1)
+            p3D = p3D.repeat(1, num_init_pose, 1, 1)
+            fp_r = torch.nn.functional.normalize(fp_r, dim=-1)
+
+            # -------- Step 2: 用候选位姿把参考 3D 点变到查询相机并投影 --------
+            p3d_q = transform_p3d(pose_data_q, p3D)   # 体到相机的 3D
+            p2d_q, visible_q = project_p3d(cam_data_q, p3d_q)
+            p2d_q = p2d_q * mask.T.view(1, 1, -1, 1)  # 无效点投影坐标置 0
+
+            # -------- Step 3: 在查询帧上按 p2d_q 插值特征与图像梯度 --------
+            fp_q, valid_q, J_f = self.interpolate_feature_map(
+                f_q, p2d_q.reshape(1, -1, 2), return_gradients=True
+            )
+            fp_q = fp_q.view(1, num_init_pose, -1, fp_q.shape[-1])
+            valid_q = valid_q.view(1, num_init_pose, -1)
+            J_f = J_f.view(1, num_init_pose, -1, J_f.shape[-2], J_f.shape[-1])
+            visible_q = visible_q.view(1, num_init_pose, -1)
+            res = fp_q - fp_r  # 重投影残差 [1, num_init_pose, N, C]
+
+            # -------- Step 4: 重投影残差对位姿的雅可比 J = J_f @ J_p2d_p3d @ J_p3d_pose --------
+            R = pose_data_q[..., :9].view(1, -1, 3, 3)
+            J_p3d_rot = R[:, :, None].matmul(-skew_symmetric(p3D))
+            J_p3d_tran = R[:, :, None].expand(-1, -1, J_p3d_rot.shape[2], -1, -1)
+            J_p3d_pose = torch.cat((J_p3d_rot, J_p3d_tran), dim=-1)
+
+            fx, fy = cam_data_q[:, :, 2], cam_data_q[:, :, 3]
+            zero = torch.zeros_like(fx)
+            f_diag_embed = torch.stack([fx, zero, zero, fy], dim=-1).reshape(1, -1, 1, 2, 2)
+            J_p2d_p3d = f_diag_embed @ J_project(p3d_q)
+            J = J_f @ J_p2d_p3d @ J_p3d_pose  # [1, num_init_pose, N, C, 6]，特征对 6DoF 的雅可比
+            timing['proj_ms'] = float((time.perf_counter() - proj_t0) * 1e3)

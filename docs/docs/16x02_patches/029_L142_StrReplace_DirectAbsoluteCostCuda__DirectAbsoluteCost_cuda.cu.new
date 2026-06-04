@@ -1,0 +1,5 @@
+    float truncate, float alpha, float eps,
+    double *__restrict__ grad_out, // [B, N, 6]    double 累加，降低跨点求和误差
+    double *__restrict__ Hess_out, // [B, N, 6, 6] double 累加
+    float *__restrict__ cost_out,  // [B, N, P]  原始 sum res^2
+    float *__restrict__ valid_out) // [B, N, P]  valid_query (0/1)

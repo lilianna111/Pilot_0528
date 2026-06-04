@@ -1,0 +1,3 @@
+            timing['depth_dsm_ms'] += float((time.perf_counter() - depth_dsm_t0) * 1e3)
+
+            center_pts_all_np = np.asarray(center_pts_all, dtype=np.float64)

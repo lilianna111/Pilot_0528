@@ -1,0 +1,93 @@
+            # cost_only 只需残差、不需要雅可比，跳过全部 FD；
+            # depth_translation_only 下旋转 3 列最终会被清零（见下方），FD 算了也白算，直接跳过。
+            if cost_only:
+                fd_dims = []
+            elif self.depth_translation_only:
+                fd_dims = [3, 4, 5]
+            else:
+                fd_dims = [0, 1, 2, 3, 4, 5]
+
+            eps_fd_rot = np.deg2rad(float(self.depth_fd_eps_rot_deg))
+            eps_fd_trans = float(self.depth_fd_eps_trans)
+            R_base = R_w2c
+            t_base = t_w2c
+
+            # 把 base + 各 FD 扰动位姿拼成一个批，单次坐标变换 + 单次 DSM 查询，
+            # 避免每个扰动各做一次 GPU<->CPU 往返与同步（数学/精度与逐个 FD 完全一致）。
+            # 右乘相机系增量：R' = R @ dR, t' = R @ dt + t。
+            variants_R = [R_base]
+            variants_t = [t_base]
+            fd_eps = []
+            for k in fd_dims:
+                if k < 3:
+                    dvec = torch.zeros(num_init_pose, 3, device=pose.device, dtype=torch.float64)
+                    dvec[:, k] = eps_fd_rot
+                    dR = so3exp_map(dvec)
+                    R_pert = torch.bmm(R_base, dR)
+                    t_pert = t_base
+                    fd_eps.append(eps_fd_rot)
+                else:
+                    # dR = I，dt 仅第 (k-3) 维为 eps：t' = R[:, :, k-3] * eps + t
+                    R_pert = R_base
+                    t_pert = t_base + R_base[:, :, k - 3] * eps_fd_trans
+                    fd_eps.append(eps_fd_trans)
+                variants_R.append(R_pert)
+                variants_t.append(t_pert)
+
+            num_variants = len(variants_R)
+            R_all = torch.cat(variants_R, dim=0)  # [N*V, 3, 3]
+            t_all = torch.cat(variants_t, dim=0)  # [N*V, 3]
+            pose_batch = torch.cat(
+                [R_all.reshape(-1, 9), t_all], dim=-1
+            ).unsqueeze(0)  # [1, N*V, 12]
+
+            depth_center_t0 = time.perf_counter()
+            if origin is not None and dd is not None:
+                center_pts_all = self._center_points_from_pose_ecef(
+                    pose_batch, depth_real, K=cam_K, origin=origin, dd=dd, mul=None
+                )
+            else:
+                # Keep depth geometry fully consistent with pose update:
+                # compute center-ray 3D point directly in ECEF from pose.
+                center_pts_all = self._center_points_from_pose_ecef(
+                    pose_batch,
+                    depth_real,
+                    K=cam_K,
+                    origin=render_T_ecef,
+                    dd=np.zeros(3, dtype=np.float64),
+                    mul=None,
+                )
+            timing['depth_center_ms'] += float((time.perf_counter() - depth_center_t0) * 1e3)
+
+            depth_dsm_t0 = time.perf_counter()
+            dsm_all = self._query_dsm_heights(
+                center_pts_all, dsm_path, use_gpu=self.use_gpu_dsm
+            )
+            timing['depth_dsm_ms'] += float((time.perf_counter() - depth_dsm_t0) * 1e3)
+
+            center_pts_all_np = np.asarray(center_pts_all, dtype=np.float64)
+            dsm_all_np = np.asarray(dsm_all, dtype=np.float64)
+            res_all = (center_pts_all_np[:, 2] - dsm_all_np).reshape(
+                num_variants, num_init_pose
+            )
+            valid_all = ~np.isnan(res_all)
+
+            base_residuals = np.nan_to_num(res_all[0], nan=0.0)
+            valid_mask = valid_all[0]
+
+            # 由批量结果一次性求出每个平移方向的有限差分列。
+            J_depth = np.zeros((num_init_pose, 6), dtype=np.float64)
+            for vi, k in enumerate(fd_dims):
+                r_pert = res_all[vi + 1]
+                valid_both = valid_mask & valid_all[vi + 1]
+                col = np.zeros((num_init_pose,), dtype=np.float64)
+                if np.any(valid_both):
+                    col[valid_both] = (
+                        (r_pert[valid_both] - base_residuals[valid_both]) / fd_eps[vi]
+                    )
+                J_depth[:, k] = col
+
+            J_depth = np.nan_to_num(J_depth, nan=0.0)
+            if self.depth_translation_only:
+                # Keep depth prior from directly driving rotation, which can cause yaw runaway.
+                J_depth[:, :3] = 0.0

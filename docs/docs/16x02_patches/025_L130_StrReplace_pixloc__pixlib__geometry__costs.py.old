@@ -1,0 +1,3 @@
+            # 转换为与 J 相同的 dtype
+            angle_res = angle_r.to(dtype=J.dtype)  # [num_init_pose, 2]
+            J_angle_rot = J_angle_rot.to(dtype=J.dtype)  # [num_init_pose, 2, 3]

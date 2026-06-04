@@ -1,0 +1,4 @@
+    # [改动点] 全程在原设备（GPU）上求解，去掉 CPU offload，避免每次迭代的 GPU<->CPU 同步停顿。
+    # 数学逻辑保持不变：对称化、diag(A)*lambda 阻尼、jitter 重试、mask、兜底 solve 一律照旧。
+    A_ = A
+    B_ = B

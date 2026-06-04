@@ -1,0 +1,4 @@
+            timing['depth_ms'] = float((time.perf_counter() - depth_t0) * 1e3)
+            print("[depth_timing] total={:.2f} prep={:.2f} center={:.2f} dsm={:.2f} assemble={:.2f}".format(
+                timing['depth_ms'], timing['depth_prep_ms'], timing['depth_center_ms'],
+                timing['depth_dsm_ms'], timing['depth_assemble_ms']))

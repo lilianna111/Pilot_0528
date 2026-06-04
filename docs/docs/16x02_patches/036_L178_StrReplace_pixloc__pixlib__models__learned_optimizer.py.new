@@ -1,0 +1,8 @@
+        elif ref_camera[0][0] == 1920/ratio:
+            num_iters = 4
+        # 分层混合：最细层(num_iters==4, 决定最终位姿与候选选择)走 torch 保精度，
+        # 粗层(level2/1)走 CUDA 内核提速。master 只在首次运行时从 cost_fn 捕获一次。
+        if hasattr(self.cost_fn, "use_cuda_p2dr"):
+            if not hasattr(self, "_use_cuda_p2dr_master"):
+                self._use_cuda_p2dr_master = bool(self.cost_fn.use_cuda_p2dr)
+            self.cost_fn.use_cuda_p2dr = self._use_cuda_p2dr_master and (num_iters < 4)

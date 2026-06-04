@@ -1,0 +1,19 @@
+    # 参考帧 2D 点（在 ref 边界内，valid_r=True）
+    p2d_r = torch.stack([
+        urnd(N_pts) * (W - 12) + 6,
+        urnd(N_pts) * (H - 12) + 6,
+    ], dim=-1)  # [N_pts, 2]
+    visible_r = torch.ones(N_pts, dtype=torch.bool, device=device)
+
+    # ---- 注入无效点，覆盖 ref 无效 / 投影越界 / 相机后方 等 mask 分支 ----
+    # 1) 每 5 个点的 visible_r 置 False（参考不可见）
+    visible_r[::5] = False
+    # 2) 部分 p2d_r 放到 ref 边界外（valid_r=False）
+    p2d_r[1::7, 0] = -5.0
+    p2d_r[2::11, 1] = H + 10.0
+    # 3) 部分 3D 点投影到查询画面外（u/v 远超边界）
+    far_idx = torch.arange(3, N_pts, 9)
+    p3D[far_idx, 0] = p3D[far_idx, 2] * 50.0  # X 很大 -> u 越界
+    # 4) 少量点放到相机后方（Z<=0），触发 z<=eps 分支
+    back_idx = torch.arange(4, N_pts, 17)
+    p3D[back_idx, 2] = -1.0

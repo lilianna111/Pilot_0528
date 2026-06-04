@@ -1,0 +1,7 @@
+        # === Step 5: loss 和加权 ===
+        system_t0 = time.perf_counter()
+        # 投影项的 per-point cost(sum res^2) 与有效掩码：CUDA 走内核结果，否则走 torch。
+        cost_proj = cost_raw_cuda if _cuda_ok else (res**2).sum(-1)
+        # cost, w_loss_proj, _ = self.loss_fn1(cost)
+
+        valid_query_for_selection = valid_cuda if _cuda_ok else (valid_q & visible_q).float()

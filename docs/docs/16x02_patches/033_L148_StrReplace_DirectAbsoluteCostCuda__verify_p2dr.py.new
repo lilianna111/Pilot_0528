@@ -1,0 +1,3 @@
+    cost = DirectAbsoluteCost2()
+    cost.use_cuda_p2dr = False  # 参考侧强制走 PyTorch 路径，确保是真正的 torch-vs-cuda 对照
+    cost.use_gpu_dsm = False

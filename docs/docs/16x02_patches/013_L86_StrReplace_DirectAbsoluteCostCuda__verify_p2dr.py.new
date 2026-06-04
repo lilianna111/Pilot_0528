@@ -1,0 +1,1 @@
+    return neg_grad, Hess, valid_query, cost_out

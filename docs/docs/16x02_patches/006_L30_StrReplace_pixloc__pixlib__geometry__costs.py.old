@@ -1,0 +1,109 @@
+            depth_center_t0 = time.perf_counter()
+            if origin is not None and dd is not None:
+                center_points = self._center_points_from_pose_ecef(
+                    pose_data_q, depth_real, K=cam_K, origin=origin, dd=dd, mul=None
+                )
+            else:
+                # Keep depth geometry fully consistent with pose update:
+                # compute center-ray 3D point directly in ECEF from pose,
+                # instead of WGS84/Euler round-trip conversion.
+                center_points = self._center_points_from_pose_ecef(
+                    pose_data_q,
+                    depth_real,
+                    K=cam_K,
+                    origin=render_T_ecef,
+                    dd=np.zeros(3, dtype=np.float64),
+                    mul=None,
+                )
+            timing['depth_center_ms'] += float((time.perf_counter() - depth_center_t0) * 1e3)
+
+            depth_dsm_t0 = time.perf_counter()
+            dsm_heights = self._query_dsm_heights(
+                center_points, dsm_path, use_gpu=self.use_gpu_dsm
+            )
+            timing['depth_dsm_ms'] += float((time.perf_counter() - depth_dsm_t0) * 1e3)
+            center_points_np = np.asarray(center_points, dtype=np.float64)
+            dsm_heights_np = np.asarray(dsm_heights, dtype=np.float64)
+
+            base_residuals = center_points_np[:, 2] - dsm_heights_np
+            valid_mask = ~np.isnan(base_residuals)
+            base_residuals = np.nan_to_num(base_residuals, nan=0.0)
+
+            # Numerical Jacobian for depth residual w.r.t. the SAME pose update rule
+            # used by optimizer: T <- T @ T_delta.
+            # This avoids convention/sign mismatch from closed-form derivatives.
+            base_residuals_raw = base_residuals.copy()
+            eps_fd_rot = np.deg2rad(float(self.depth_fd_eps_rot_deg))
+            eps_fd_trans = float(self.depth_fd_eps_trans)
+            J_depth = np.zeros((num_init_pose, 6), dtype=np.float64)
+
+            R_base = R_w2c
+            t_base = t_w2c
+
+            def _depth_residual_for_pose(pose_in: Tensor) -> np.ndarray:
+                if origin is not None and dd is not None:
+                    center_pts = self._center_points_from_pose_ecef(
+                        pose_in, depth_real, K=cam_K, origin=origin, dd=dd, mul=None
+                    )
+                else:
+                    center_pts = self._center_points_from_pose_ecef(
+                        pose_in,
+                        depth_real,
+                        K=cam_K,
+                        origin=render_T_ecef,
+                        dd=np.zeros(3, dtype=np.float64),
+                        mul=None,
+                    )
+                dsm_k = self._query_dsm_heights(
+                    center_pts, dsm_path, use_gpu=self.use_gpu_dsm
+                )
+                center_pts_np = np.asarray(center_pts, dtype=np.float64)
+                dsm_k_np = np.asarray(dsm_k, dtype=np.float64)
+                r_k = center_pts_np[:, 2] - dsm_k_np
+                return r_k
+
+            depth_fd_t0 = time.perf_counter()
+            # cost_only 只需残差、不需要雅可比，跳过全部 FD；
+            # depth_translation_only 下旋转 3 列最终会被清零（见下方），FD 算了也白算，直接跳过。
+            if cost_only:
+                fd_dims = range(0)
+            elif self.depth_translation_only:
+                fd_dims = range(3, 6)
+            else:
+                fd_dims = range(6)
+            for k in fd_dims:
+                dR = torch.eye(3, device=pose.device, dtype=torch.float64).unsqueeze(0).repeat(
+                    num_init_pose, 1, 1
+                )
+                dt = torch.zeros(num_init_pose, 3, device=pose.device, dtype=torch.float64)
+                if k < 3:
+                    dvec = torch.zeros(num_init_pose, 3, device=pose.device, dtype=torch.float64)
+                    dvec[:, k] = eps_fd_rot
+                    dR = so3exp_map(dvec)
+                    eps_used = eps_fd_rot
+                else:
+                    dt[:, k - 3] = eps_fd_trans
+                    eps_used = eps_fd_trans
+
+                # Right-multiplied increment in camera frame:
+                # R' = R @ dR, t' = R @ dt + t
+                R_pert = torch.bmm(R_base, dR)
+                t_pert = torch.bmm(R_base, dt.unsqueeze(-1)).squeeze(-1) + t_base
+                pose_pert = torch.cat([R_pert.reshape(num_init_pose, -1), t_pert], dim=-1).unsqueeze(0)
+
+                fd_eval_t0 = time.perf_counter()
+                r_pert = _depth_residual_for_pose(pose_pert)
+                timing['depth_fd_ms'] += float((time.perf_counter() - fd_eval_t0) * 1e3)
+                valid_pert = ~np.isnan(r_pert)
+                valid_both = valid_mask & valid_pert
+                col = np.zeros((num_init_pose,), dtype=np.float64)
+                if np.any(valid_both):
+                    col[valid_both] = (
+                        (r_pert[valid_both] - base_residuals_raw[valid_both]) / eps_used
+                    )
+                J_depth[:, k] = col
+
+            J_depth = np.nan_to_num(J_depth, nan=0.0)
+            if self.depth_translation_only:
+                # Keep depth prior from directly driving rotation, which can cause yaw runaway.
+                J_depth[:, :3] = 0.0

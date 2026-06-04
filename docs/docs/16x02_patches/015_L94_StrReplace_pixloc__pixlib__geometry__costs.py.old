@@ -1,0 +1,3 @@
+        # 纯投影段用 CUDA 内核 residual_jacobian_p2dr_cuda 替代 PyTorch 路径。
+        # 默认关：仅在深度/角度先验都未激活时生效（已由 verify_p2dr.py 验证等价）。
+        self.use_cuda_p2dr = True

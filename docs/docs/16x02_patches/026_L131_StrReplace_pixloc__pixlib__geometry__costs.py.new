@@ -1,0 +1,1 @@
+            J_angle_full = torch.zeros(num_init_pose, 2, 6, device=proj_device, dtype=proj_dtype)

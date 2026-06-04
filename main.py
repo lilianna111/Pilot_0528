@@ -627,6 +627,9 @@ class DualProcessTask:
                     'res': round(float(residual_sum), 2),
                     'res_detail': {
                         'proj': _sum_breakdown(res_breakdown, 'proj_ms'),
+                        'proj_sync': _sum_breakdown(res_breakdown, 'proj_sync_ms'),
+                        'prior_cpu': _sum_breakdown(res_breakdown, 'prior_pose_cpu_ms'),
+                        'prior_h2d': _sum_breakdown(res_breakdown, 'prior_h2d_ms'),
                         'depth': _sum_breakdown(res_breakdown, 'depth_ms'),
                         'depth_center': _sum_breakdown(res_breakdown, 'depth_center_ms'),
                         'depth_dsm': _sum_breakdown(res_breakdown, 'depth_dsm_ms'),
@@ -639,6 +642,9 @@ class DualProcessTask:
                     'post': round(float(post_cost_sum), 2),
                     'post_detail': {
                         'proj': _sum_breakdown(post_breakdown, 'proj_ms'),
+                        'proj_sync': _sum_breakdown(post_breakdown, 'proj_sync_ms'),
+                        'prior_cpu': _sum_breakdown(post_breakdown, 'prior_pose_cpu_ms'),
+                        'prior_h2d': _sum_breakdown(post_breakdown, 'prior_h2d_ms'),
                         'depth': _sum_breakdown(post_breakdown, 'depth_ms'),
                         'depth_center': _sum_breakdown(post_breakdown, 'depth_center_ms'),
                         'depth_dsm': _sum_breakdown(post_breakdown, 'depth_dsm_ms'),

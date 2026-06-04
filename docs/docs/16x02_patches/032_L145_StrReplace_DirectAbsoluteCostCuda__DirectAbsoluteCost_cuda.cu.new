@@ -1,0 +1,11 @@
+        grad.data_ptr<double>(),
+        Hess.data_ptr<double>(),
+        cost.data_ptr<float>(),
+        valid.data_ptr<float>());
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess)
+    {
+        printf("fused_p2dr_kernel launch failed: %s\n", cudaGetErrorString(err));
+    }
+    // double 累加器结果转回 float32，保持对外接口不变。
+    return std::make_tuple((-grad).to(torch::kFloat32), Hess.to(torch::kFloat32), cost, valid);

@@ -1,0 +1,5 @@
+    neg_grad, Hess, w_loss, valid_query, p2d_q, cost_out = cost.residual_jacobian_batch_quat(
+        pose_data_q, f_r, pose_data_r, cam_data_r, f_q, cam_data_q, p3D,
+        c_ref, c_query, p2d_r, visible_r,
+    )
+    return neg_grad, Hess, valid_query

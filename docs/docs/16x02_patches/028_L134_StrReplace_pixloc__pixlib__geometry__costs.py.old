@@ -1,0 +1,24 @@
+        valid_query = (valid_q & visible_q).float()
+        weight_loss_proj = w_loss_proj * valid_query
+
+        weight_q, _, _ = self.interpolate_feature_map(c_query, p2d_q.reshape(1, -1, 2))
+        weight_q = weight_q.view(1, num_init_pose, -1, weight_q.shape[-1])
+
+        weight_r, _, _ = self.interpolate_feature_map(c_ref, p2d_r)
+        weight_r = weight_r * mask.T.view(1, -1, 1)  # [N, C]
+        weight_r = weight_r.repeat(1, num_init_pose, 1, 1)
+
+        w_unc = weight_q.squeeze(-1) * weight_r.squeeze(-1)  # [B, num_init_pose, N]
+        weights_proj = weight_loss_proj * w_unc
+
+        grad_proj = (J * res[..., :, :, None]).sum(dim=-2)  # [1, num_init_pose, N, 6]
+        grad_proj = weights_proj[:, :, :, None] * grad_proj
+        grad_proj = grad_proj.sum(-2)  # [1, num_init_pose, 6]
+
+        Hess_proj = J.permute(0, 1, 2, 4, 3) @ J  # [1, num_init_pose, N, 6, 6]
+        Hess_proj = weights_proj[:, :, :, None, None] * Hess_proj
+        Hess_proj = Hess_proj.sum(-3)  # [1, num_init_pose, 6, 6]
+
+        grad = grad_proj
+        Hess = Hess_proj
+        w_loss = w_loss_proj

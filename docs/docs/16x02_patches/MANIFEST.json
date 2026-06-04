@@ -1,0 +1,360 @@
+[
+  {
+    "seq": 1,
+    "line": 13,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/optimization.py",
+    "old_file": "001_L13_StrReplace_pixloc__pixlib__geometry__optimization.py.old",
+    "new_file": "001_L13_StrReplace_pixloc__pixlib__geometry__optimization.py.new",
+    "old_len": 121,
+    "new_len": 154
+  },
+  {
+    "seq": 2,
+    "line": 20,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "002_L20_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "002_L20_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 284,
+    "new_len": 301
+  },
+  {
+    "seq": 3,
+    "line": 21,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "003_L21_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "003_L21_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 76,
+    "new_len": 389
+  },
+  {
+    "seq": 4,
+    "line": 22,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "004_L22_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "004_L22_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 216,
+    "new_len": 593
+  },
+  {
+    "seq": 5,
+    "line": 23,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/models/learned_optimizer.py",
+    "old_file": "005_L23_StrReplace_pixloc__pixlib__models__learned_optimizer.py.old",
+    "new_file": "005_L23_StrReplace_pixloc__pixlib__models__learned_optimizer.py.new",
+    "old_len": 162,
+    "new_len": 178
+  },
+  {
+    "seq": 6,
+    "line": 30,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "006_L30_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "006_L30_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 5212,
+    "new_len": 4072
+  },
+  {
+    "seq": 7,
+    "line": 45,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/DirectAbsoluteCost_cuda.cu",
+    "old_file": "007_L45_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.old",
+    "new_file": "007_L45_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.new",
+    "old_len": 191,
+    "new_len": 11267
+  },
+  {
+    "seq": 8,
+    "line": 47,
+    "tool": "Write",
+    "path": "DirectAbsoluteCostCuda/verify_p2dr.py",
+    "full_file": "008_L47_Write_DirectAbsoluteCostCuda__verify_p2dr.py.full",
+    "len": 5474
+  },
+  {
+    "seq": 9,
+    "line": 75,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "009_L75_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "009_L75_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 120,
+    "new_len": 278
+  },
+  {
+    "seq": 10,
+    "line": 76,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "010_L76_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "010_L76_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 106,
+    "new_len": 2126
+  },
+  {
+    "seq": 11,
+    "line": 81,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/verify_p2dr.py",
+    "old_file": "011_L81_StrReplace_DirectAbsoluteCostCuda__verify_p2dr.py.old",
+    "new_file": "011_L81_StrReplace_DirectAbsoluteCostCuda__verify_p2dr.py.new",
+    "old_len": 253,
+    "new_len": 263
+  },
+  {
+    "seq": 12,
+    "line": 82,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/verify_p2dr.py",
+    "old_file": "012_L82_StrReplace_DirectAbsoluteCostCuda__verify_p2dr.py.old",
+    "new_file": "012_L82_StrReplace_DirectAbsoluteCostCuda__verify_p2dr.py.new",
+    "old_len": 455,
+    "new_len": 901
+  },
+  {
+    "seq": 13,
+    "line": 86,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/verify_p2dr.py",
+    "old_file": "013_L86_StrReplace_DirectAbsoluteCostCuda__verify_p2dr.py.old",
+    "new_file": "013_L86_StrReplace_DirectAbsoluteCostCuda__verify_p2dr.py.new",
+    "old_len": 58,
+    "new_len": 48
+  },
+  {
+    "seq": 14,
+    "line": 93,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "014_L93_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "014_L93_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 34,
+    "new_len": 33
+  },
+  {
+    "seq": 15,
+    "line": 94,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "015_L94_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "015_L94_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 156,
+    "new_len": 159
+  },
+  {
+    "seq": 16,
+    "line": 104,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "016_L104_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "016_L104_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 100,
+    "new_len": 172
+  },
+  {
+    "seq": 17,
+    "line": 105,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "017_L105_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "017_L105_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 172,
+    "new_len": 253
+  },
+  {
+    "seq": 18,
+    "line": 106,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "018_L106_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "018_L106_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 165,
+    "new_len": 217
+  },
+  {
+    "seq": 19,
+    "line": 107,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "019_L107_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "019_L107_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 225,
+    "new_len": 323
+  },
+  {
+    "seq": 20,
+    "line": 114,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "020_L114_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "020_L114_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 78,
+    "new_len": 345
+  },
+  {
+    "seq": 21,
+    "line": 119,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "021_L119_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "021_L119_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 345,
+    "new_len": 78
+  },
+  {
+    "seq": 22,
+    "line": 126,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "022_L126_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "022_L126_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 2320,
+    "new_len": 1642
+  },
+  {
+    "seq": 23,
+    "line": 127,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "023_L127_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "023_L127_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 2019,
+    "new_len": 2180
+  },
+  {
+    "seq": 24,
+    "line": 128,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "024_L128_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "024_L128_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 461,
+    "new_len": 479
+  },
+  {
+    "seq": 25,
+    "line": 130,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "025_L130_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "025_L130_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 183,
+    "new_len": 189
+  },
+  {
+    "seq": 26,
+    "line": 131,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "026_L131_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "026_L131_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 91,
+    "new_len": 97
+  },
+  {
+    "seq": 27,
+    "line": 133,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "027_L133_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "027_L133_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 235,
+    "new_len": 359
+  },
+  {
+    "seq": 28,
+    "line": 134,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/geometry/costs.py",
+    "old_file": "028_L134_StrReplace_pixloc__pixlib__geometry__costs.py.old",
+    "new_file": "028_L134_StrReplace_pixloc__pixlib__geometry__costs.py.new",
+    "old_len": 1096,
+    "new_len": 1413
+  },
+  {
+    "seq": 29,
+    "line": 142,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/DirectAbsoluteCost_cuda.cu",
+    "old_file": "029_L142_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.old",
+    "new_file": "029_L142_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.new",
+    "old_len": 271,
+    "new_len": 303
+  },
+  {
+    "seq": 30,
+    "line": 143,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/DirectAbsoluteCost_cuda.cu",
+    "old_file": "030_L143_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.old",
+    "new_file": "030_L143_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.new",
+    "old_len": 228,
+    "new_len": 244
+  },
+  {
+    "seq": 31,
+    "line": 144,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/DirectAbsoluteCost_cuda.cu",
+    "old_file": "031_L144_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.old",
+    "new_file": "031_L144_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.new",
+    "old_len": 289,
+    "new_len": 357
+  },
+  {
+    "seq": 32,
+    "line": 145,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/DirectAbsoluteCost_cuda.cu",
+    "old_file": "032_L145_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.old",
+    "new_file": "032_L145_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.new",
+    "old_len": 347,
+    "new_len": 431
+  },
+  {
+    "seq": 33,
+    "line": 148,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/verify_p2dr.py",
+    "old_file": "033_L148_StrReplace_DirectAbsoluteCostCuda__verify_p2dr.py.old",
+    "new_file": "033_L148_StrReplace_DirectAbsoluteCostCuda__verify_p2dr.py.new",
+    "old_len": 61,
+    "new_len": 137
+  },
+  {
+    "seq": 34,
+    "line": 154,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/verify_p2dr.py",
+    "old_file": "034_L154_StrReplace_DirectAbsoluteCostCuda__verify_p2dr.py.old",
+    "new_file": "034_L154_StrReplace_DirectAbsoluteCostCuda__verify_p2dr.py.new",
+    "old_len": 232,
+    "new_len": 703
+  },
+  {
+    "seq": 35,
+    "line": 164,
+    "tool": "StrReplace",
+    "path": "DirectAbsoluteCostCuda/DirectAbsoluteCost_cuda.cu",
+    "old_file": "035_L164_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.old",
+    "new_file": "035_L164_StrReplace_DirectAbsoluteCostCuda__DirectAbsoluteCost_cuda.cu.new",
+    "old_len": 521,
+    "new_len": 528
+  },
+  {
+    "seq": 36,
+    "line": 178,
+    "tool": "StrReplace",
+    "path": "pixloc/pixlib/models/learned_optimizer.py",
+    "old_file": "036_L178_StrReplace_pixloc__pixlib__models__learned_optimizer.py.old",
+    "new_file": "036_L178_StrReplace_pixloc__pixlib__models__learned_optimizer.py.new",
+    "old_len": 70,
+    "new_len": 468
+  }
+]

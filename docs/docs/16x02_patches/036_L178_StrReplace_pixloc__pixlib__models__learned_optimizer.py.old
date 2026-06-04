@@ -1,0 +1,2 @@
+        elif ref_camera[0][0] == 1920/ratio:
+            num_iters = 4

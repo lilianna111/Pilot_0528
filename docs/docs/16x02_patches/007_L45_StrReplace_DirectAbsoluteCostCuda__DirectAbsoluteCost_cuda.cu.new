@@ -1,0 +1,292 @@
+// ============================================================================
+// 贴合当前 Python (costs.py) 投影逻辑的内核：
+//   - 参考帧特征在“给定的 p2d_r”处采样（不重投影），并按通道做 L2 归一化
+//   - 查询帧特征为“原始值”（不归一化）：res_c = fq_raw - fr_normalized
+//     （与 costs.py: fp_r=normalize(fp_r); res = fp_q - fp_r 完全一致）
+//   - 边界/可见性 4..W-5、鲁棒核(alpha=0,truncate=0.1, g_d1=2/(x+2))、
+//     权重 = g_d1 * c_query * c_ref * valid_query 与 Python 对齐
+//   - 输出：grad(未取负，host 端取负)、Hess、每点原始 cost(sum res^2)、每点 valid_query
+//     深度/角度项仍在 Python 端融合
+// ============================================================================
+__global__ void fused_p2dr_kernel(
+    const float *__restrict__ pose_data_q, // [B, N, 12]
+    const float *__restrict__ f_r,         // [B, C, H, W]
+    const float *__restrict__ f_q,         // [B, C, H, W]
+    const float *__restrict__ cam_data_q,  // [B, N, 6]
+    const float *__restrict__ p3D,         // [B, P, 3]（世界坐标，未乘 mask）
+    const float *__restrict__ c_ref,       // [B, 1, H, W]
+    const float *__restrict__ c_query,     // [B, 1, H, W]
+    const float *__restrict__ p2d_r,       // [B, P, 2]
+    const float *__restrict__ visible_r,   // [B, P]  (1.0/0.0)
+    int B, int N, int P, int C, int H, int W,
+    float truncate, float alpha, float eps,
+    float *__restrict__ grad_out,  // [B, N, 6]
+    float *__restrict__ Hess_out,  // [B, N, 6, 6]
+    float *__restrict__ cost_out,  // [B, N, P]  原始 sum res^2
+    float *__restrict__ valid_out) // [B, N, P]  valid_query (0/1)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= B * N * P)
+        return;
+    int pn = tid % (N * P);
+    int n = pn / P;
+    int p = pn % P;
+    int b = tid / (N * P);
+
+    cost_out[(b * N + n) * P + p] = 0.0f;
+    valid_out[(b * N + n) * P + p] = 0.0f;
+
+    const float inv_Wm1 = 2.0f / float(W - 1);
+    const float inv_Hm1 = 2.0f / float(H - 1);
+    const float eps_x = 2.0f * 4.0f / float(W - 1);
+    const float eps_y = 2.0f * 4.0f / float(H - 1);
+
+    // ---- 参考帧像素：来自给定的 p2d_r[b, p] ----
+    const float *pr = p2d_r + ((b * P) + p) * 2;
+    float ur = pr[0], vr = pr[1];
+    float xnorm_r = ur * inv_Wm1 - 1.0f;
+    float ynorm_r = vr * inv_Hm1 - 1.0f;
+    bool bound_r = (xnorm_r >= -1.0f + eps_x && xnorm_r <= 1.0f - eps_x &&
+                    ynorm_r >= -1.0f + eps_y && ynorm_r <= 1.0f - eps_y);
+    bool ref_ok = bound_r && (visible_r[(b * P) + p] > 0.5f);
+    if (!ref_ok)
+        return; // 参考无效：cost=0, valid=0, 无 grad/Hess 贡献
+
+    // 采样参考特征并求 L2 归一化系数（仅 fr 归一化）
+    float fr_feat[32];
+    float fr_norm2 = 0.0f;
+    for (int c = 0; c < C; ++c)
+    {
+        const float *imr = f_r + ((b * C + c) * H) * W;
+        float v = sample_by_norm(imr, xnorm_r, ynorm_r, H, W);
+        fr_feat[c] = v;
+        fr_norm2 += v * v;
+    }
+    float inv_sqrt_fr = rsqrtf(fr_norm2 + 1e-6f);
+
+    // ---- 查询帧投影 ----
+    const float *P_world = p3D + ((b * P + p) * 3);
+    float Xw = P_world[0], Yw = P_world[1], Zw = P_world[2];
+    const float *Pq = pose_data_q + ((b * N + n) * 12);
+    float Rq[9], tq[3];
+#pragma unroll
+    for (int i = 0; i < 9; i++)
+        Rq[i] = Pq[i];
+#pragma unroll
+    for (int i = 0; i < 3; i++)
+        tq[i] = Pq[9 + i];
+    float Xq = Rq[0] * Xw + Rq[1] * Yw + Rq[2] * Zw + tq[0];
+    float Yq = Rq[3] * Xw + Rq[4] * Yw + Rq[5] * Zw + tq[1];
+    float Zq = Rq[6] * Xw + Rq[7] * Yw + Rq[8] * Zw + tq[2];
+    if (Zq <= 1e-4f)
+        return; // z<=eps：valid=0, cost=0
+
+    const float *Cq = cam_data_q + ((b * N + n) * 6);
+    float wq = Cq[0], hq = Cq[1], fxq = Cq[2], fyq = Cq[3], cxq = Cq[4], cyq = Cq[5];
+    float uq = Xq / Zq * fxq + cxq;
+    float vq = Yq / Zq * fyq + cyq;
+
+    float xnorm_c = uq * inv_Wm1 - 1.0f;
+    float ynorm_c = vq * inv_Hm1 - 1.0f;
+    bool bound_q = (xnorm_c >= -1.0f + eps_x && xnorm_c <= 1.0f - eps_x &&
+                    ynorm_c >= -1.0f + eps_y && ynorm_c <= 1.0f - eps_y);
+    // valid_query = (z>eps) & (4..w-5)；z>eps 已保证
+    float valid_query_f = bound_q ? 1.0f : 0.0f;
+
+    // 查询特征(原始) + 中心差分梯度（原始特征的梯度，与 Python 一致）
+    float dx_norm = inv_Wm1, dy_norm = inv_Hm1;
+    float Jf_x[32], Jf_y[32], fq_c[32];
+    int base_q = (b * C) * H * W;
+    for (int c = 0; c < C; ++c)
+    {
+        const float *imq = f_q + base_q + c * H * W;
+        float fm = sample_by_norm(imq, xnorm_c - dx_norm, ynorm_c, H, W);
+        float fp = sample_by_norm(imq, xnorm_c + dx_norm, ynorm_c, H, W);
+        float fv = sample_by_norm(imq, xnorm_c, ynorm_c - dy_norm, H, W);
+        float fd = sample_by_norm(imq, xnorm_c, ynorm_c + dy_norm, H, W);
+        Jf_x[c] = 0.5f * (fp - fm);
+        Jf_y[c] = 0.5f * (fd - fv);
+        fq_c[c] = sample_by_norm(imq, xnorm_c, ynorm_c, H, W);
+    }
+    // residual：fq 原始 - fr 归一化
+    float res_c[32];
+    float cost = 0.0f;
+    for (int c = 0; c < C; c++)
+    {
+        float r = fq_c[c] - fr_feat[c] * inv_sqrt_fr;
+        res_c[c] = r;
+        cost += r * r;
+    }
+    cost_out[(b * N + n) * P + p] = cost;          // 原始 cost（未鲁棒、未 valid 门控）
+    valid_out[(b * N + n) * P + p] = valid_query_f;
+
+    // 鲁棒核一阶导（alpha=0 时 g_d1 = 2/(x+2)）
+    float x_val = cost / (truncate * truncate);
+    float g_d1;
+    if (alpha == 0.0f)
+        g_d1 = 2.0f / (x_val + 2.0f);
+    else if (alpha == 2.0f)
+        g_d1 = 1.0f;
+    else
+    {
+        float beta = fabsf(alpha - 2.0f);
+        if (beta < eps)
+            beta = eps;
+        g_d1 = powf(x_val / beta + 1.0f, 0.5f * alpha - 1.0f);
+    }
+
+    // 不确定性权重：c_query@p2d_q, c_ref@p2d_r
+    const float *cref_ptr = c_ref + (b * H * W);
+    const float *cqry_ptr = c_query + (b * H * W);
+    float wq_ap = sample_by_norm(cqry_ptr, xnorm_c, ynorm_c, H, W);
+    float wr_ap = sample_by_norm(cref_ptr, xnorm_r, ynorm_r, H, W);
+    float weight = g_d1 * wq_ap * wr_ap * valid_query_f; // ref_ok=1
+    if (weight == 0.0f)
+        return;
+
+    // Jp2d (2x3)
+    float invZ = 1.0f / Zq, Z2 = Zq * Zq;
+    float Jp2d[6];
+    Jp2d[0] = fxq * invZ;
+    Jp2d[1] = 0.0f;
+    Jp2d[2] = -fxq * Xq / Z2;
+    Jp2d[3] = 0.0f;
+    Jp2d[4] = fyq * invZ;
+    Jp2d[5] = -fyq * Yq / Z2;
+    // Jp3d (3x6): [ -Rq*skew(P_world) | Rq ]
+    float skew[9] = {0.0f, -Zw, Yw, Zw, 0.0f, -Xw, -Yw, Xw, 0.0f};
+    float Jp3d[18];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+        {
+            float s = 0.0f;
+#pragma unroll
+            for (int k = 0; k < 3; k++)
+                s += Rq[3 * i + k] * skew[3 * k + j];
+            Jp3d[i * 6 + j] = -s;
+        }
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            Jp3d[i * 6 + 3 + j] = Rq[3 * i + j];
+    // M = Jp2d(2x3) @ Jp3d(3x6)
+    float M0[6], M1[6];
+#pragma unroll
+    for (int k = 0; k < 6; k++)
+    {
+        float a = Jp3d[0 * 6 + k], bb = Jp3d[1 * 6 + k], cc = Jp3d[2 * 6 + k];
+        M0[k] = Jp2d[0] * a + Jp2d[1] * bb + Jp2d[2] * cc;
+        M1[k] = Jp2d[3] * a + Jp2d[4] * bb + Jp2d[5] * cc;
+    }
+    // Jfp2d[c,k] = Jf_x[c]*M0[k] + Jf_y[c]*M1[k]
+    float Jfp2d[32 * 6];
+    for (int c = 0; c < C; c++)
+        for (int k = 0; k < 6; k++)
+            Jfp2d[c * 6 + k] = Jf_x[c] * M0[k] + Jf_y[c] * M1[k];
+    // grad / Hess
+    float grad_i[6];
+    for (int k = 0; k < 6; k++)
+    {
+        float s = 0.0f;
+        for (int c = 0; c < C; c++)
+            s += Jfp2d[c * 6 + k] * res_c[c];
+        grad_i[k] = weight * s;
+    }
+    float Hess_i[36];
+    for (int r = 0; r < 6; r++)
+        for (int c2 = 0; c2 < 6; c2++)
+        {
+            float s = 0.0f;
+            for (int c = 0; c < C; c++)
+                s += Jfp2d[c * 6 + r] * Jfp2d[c * 6 + c2];
+            Hess_i[r * 6 + c2] = weight * s;
+        }
+    int bg = (b * N + n) * 6;
+    for (int k = 0; k < 6; k++)
+        atomicAdd(grad_out + bg + k, grad_i[k]);
+    int bH = ((b * N + n) * 6) * 6;
+    for (int i = 0; i < 36; i++)
+        atomicAdd(Hess_out + bH + i, Hess_i[i]);
+}
+
+std::tuple<
+    torch::Tensor, // -grad   [B, N, 6]
+    torch::Tensor, //  Hess   [B, N, 6, 6]
+    torch::Tensor, //  cost   [B, N, P]  原始 sum res^2
+    torch::Tensor  //  valid  [B, N, P]  valid_query (0/1)
+    >
+residual_jacobian_p2dr_cuda(
+    torch::Tensor pose_data_q, // [B, N, 12]
+    torch::Tensor f_r,         // [B, C, H, W]
+    torch::Tensor f_q,         // [B, C, H, W]
+    torch::Tensor cam_data_q,  // [B, N, 6]
+    torch::Tensor p3D,         // [B, P, 3]
+    torch::Tensor c_ref,       // [B, 1, H, W]
+    torch::Tensor c_query,     // [B, 1, H, W]
+    torch::Tensor p2d_r,       // [B, P, 2]
+    torch::Tensor visible_r    // [B, P]
+)
+{
+    TORCH_CHECK(pose_data_q.is_cuda() && f_r.is_cuda() && f_q.is_cuda() &&
+                    cam_data_q.is_cuda() && p3D.is_cuda() && c_ref.is_cuda() &&
+                    c_query.is_cuda() && p2d_r.is_cuda() && visible_r.is_cuda(),
+                "residual_jacobian_p2dr_cuda: all inputs must be CUDA");
+    TORCH_CHECK(pose_data_q.scalar_type() == torch::kFloat32 &&
+                    f_r.scalar_type() == torch::kFloat32 &&
+                    f_q.scalar_type() == torch::kFloat32 &&
+                    cam_data_q.scalar_type() == torch::kFloat32 &&
+                    p3D.scalar_type() == torch::kFloat32 &&
+                    c_ref.scalar_type() == torch::kFloat32 &&
+                    c_query.scalar_type() == torch::kFloat32 &&
+                    p2d_r.scalar_type() == torch::kFloat32 &&
+                    visible_r.scalar_type() == torch::kFloat32,
+                "residual_jacobian_p2dr_cuda: all inputs must be float32");
+
+    int64_t B = pose_data_q.size(0);
+    int64_t N = pose_data_q.size(1);
+    int64_t C = f_q.size(1);
+    int64_t H = f_q.size(2);
+    int64_t W = f_q.size(3);
+    int64_t P = p3D.size(p3D.dim() - 2);
+
+    TORCH_CHECK(C <= 32, "residual_jacobian_p2dr_cuda: C must be <= 32");
+
+    auto opts = pose_data_q.options().dtype(torch::kFloat32);
+    torch::Tensor grad = torch::zeros({B, N, 6}, opts);
+    torch::Tensor Hess = torch::zeros({B, N, 6, 6}, opts);
+    torch::Tensor cost = torch::zeros({B, N, P}, opts);
+    torch::Tensor valid = torch::zeros({B, N, P}, opts);
+
+    int64_t total = B * N * P;
+    int threads = 256;
+    int blocks = (total + threads - 1) / threads;
+    float truncate = 0.1f, alpha = 0.0f, eps = 1e-7f;
+
+    fused_p2dr_kernel<<<blocks, threads>>>(
+        pose_data_q.contiguous().data_ptr<float>(),
+        f_r.contiguous().data_ptr<float>(),
+        f_q.contiguous().data_ptr<float>(),
+        cam_data_q.contiguous().data_ptr<float>(),
+        p3D.contiguous().data_ptr<float>(),
+        c_ref.contiguous().data_ptr<float>(),
+        c_query.contiguous().data_ptr<float>(),
+        p2d_r.contiguous().data_ptr<float>(),
+        visible_r.contiguous().data_ptr<float>(),
+        (int)B, (int)N, (int)P, (int)C, (int)H, (int)W,
+        truncate, alpha, eps,
+        grad.data_ptr<float>(),
+        Hess.data_ptr<float>(),
+        cost.data_ptr<float>(),
+        valid.data_ptr<float>());
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess)
+    {
+        printf("fused_p2dr_kernel launch failed: %s\n", cudaGetErrorString(err));
+    }
+    return std::make_tuple(-grad, Hess, cost, valid);
+}
+
+// -------------------------------------------------------------
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+{
+    m.def("residual_jacobian_batch_quat_cuda", &residual_jacobian_batch_quat_cuda);
+    m.def("residual_jacobian_p2dr_cuda", &residual_jacobian_p2dr_cuda);

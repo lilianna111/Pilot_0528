@@ -1,0 +1,5 @@
+            cost, w_loss_proj, _ = self.loss_fn1(cost_proj_for_selection)
+            cost = cost * valid_norm
+
+        valid_query = (valid_q & visible_q).float()
+        weight_loss_proj = w_loss_proj * valid_query

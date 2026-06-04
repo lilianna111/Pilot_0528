@@ -1,0 +1,1 @@
+        self.use_cuda_p2dr = True

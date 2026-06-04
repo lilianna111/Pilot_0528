@@ -1,0 +1,4 @@
+        self, pose_data_q, f_r, pose_data_r, cam_data_r, f_q, cam_data_q, p3D: Tensor,
+        c_ref, c_query, p2d_r, visible_r, gt_depth=None, gt_roll=None, gt_pitch=None,
+        dd=None, mul=None, origin=None, dsm_path=None, render_T_ecef=None,
+        w_depth=None, w_angle=None):

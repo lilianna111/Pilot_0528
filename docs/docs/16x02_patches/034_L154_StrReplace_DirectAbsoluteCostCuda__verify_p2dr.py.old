@@ -1,0 +1,6 @@
+    # 参考帧 2D 点（在 ref 边界内，valid_r=True）
+    p2d_r = torch.stack([
+        urnd(N_pts) * (W - 12) + 6,
+        urnd(N_pts) * (H - 12) + 6,
+    ], dim=-1)  # [N_pts, 2]
+    visible_r = torch.ones(N_pts, dtype=torch.bool, device=device)

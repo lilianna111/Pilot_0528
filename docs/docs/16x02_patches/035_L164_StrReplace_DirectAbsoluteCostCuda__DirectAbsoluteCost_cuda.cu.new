@@ -1,0 +1,12 @@
+    // 与 torch 一致的结合顺序：J = (J_f @ J_p2d_p3d) @ J_p3d_pose
+    // 先 A[c,:3] = J_f[c,:2] @ Jp2d(2x3)，再 Jfp2d[c,:6] = A[c,:3] @ Jp3d(3x6)。
+    float Jfp2d[32 * 6];
+    for (int c = 0; c < C; c++)
+    {
+        float A0 = Jf_x[c] * Jp2d[0] + Jf_y[c] * Jp2d[3];
+        float A1 = Jf_x[c] * Jp2d[1] + Jf_y[c] * Jp2d[4];
+        float A2 = Jf_x[c] * Jp2d[2] + Jf_y[c] * Jp2d[5];
+#pragma unroll
+        for (int k = 0; k < 6; k++)
+            Jfp2d[c * 6 + k] = A0 * Jp3d[0 * 6 + k] + A1 * Jp3d[1 * 6 + k] + A2 * Jp3d[2 * 6 + k];
+    }

@@ -1,0 +1,3 @@
+        self.use_gpu_dsm = torch.cuda.is_available()
+        # 启用深度约束（DSM prior）。
+        self.enable_depth_prior = True

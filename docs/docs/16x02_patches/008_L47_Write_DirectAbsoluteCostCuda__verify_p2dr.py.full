@@ -1,0 +1,156 @@
+"""
+A/B 校验：CUDA 内核 residual_jacobian_p2dr_cuda  vs  当前 PyTorch 投影路径
+（pixloc/pixlib/geometry/costs.py 里的 DirectAbsoluteCost2.residual_jacobian_batch_quat，
+ 深度/角度先验关闭时即纯投影）。
+
+用法：
+    cd DirectAbsoluteCostCuda
+    python verify_p2dr.py
+
+通过判据：grad / Hess / valid 的最大绝对误差在 float32 量级（~1e-3 或更小）。
+注意：这是为了在接入主流程前，先证明内核与你现有 PyTorch 投影逻辑等价。
+"""
+import os
+import sys
+import numpy as np
+import torch
+
+# 让脚本能 import 到工程内的 pixloc
+THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJ_ROOT = os.path.dirname(THIS_DIR)
+if PROJ_ROOT not in sys.path:
+    sys.path.insert(0, PROJ_ROOT)
+
+import direct_abs_cost_cuda
+from pixloc.pixlib.geometry.costs import DirectAbsoluteCost2
+
+
+def make_inputs(C=32, H=80, W=80, N_pose=8, N_pts=200, seed=0, device="cuda"):
+    g = torch.Generator(device="cpu").manual_seed(seed)
+    rnd = lambda *s: torch.randn(*s, generator=g).to(device=device, dtype=torch.float32)
+    urnd = lambda *s: torch.rand(*s, generator=g).to(device=device, dtype=torch.float32)
+
+    # 特征图与不确定性图
+    f_r = rnd(1, C, H, W)
+    f_q = rnd(1, C, H, W)
+    c_ref = urnd(1, 1, H, W)      # 不确定性权重，取正
+    c_query = urnd(1, 1, H, W)
+
+    # 相机内参 [w, h, fx, fy, cx, cy]
+    fx = fy = 80.0
+    cx, cy = W / 2.0, H / 2.0
+    cam_vec = torch.tensor([W, H, fx, fy, cx, cy], device=device, dtype=torch.float32)
+    cam_data_q = cam_vec.view(1, 1, 6).repeat(1, N_pose, 1)
+
+    # 生成会投影到图像内的 3D 点（恒等位姿下投到 [8, W-8]）
+    u = (urnd(N_pts) * (W - 16) + 8)
+    v = (urnd(N_pts) * (H - 16) + 8)
+    z = (urnd(N_pts) * 4.0 + 2.0)
+    X = (u - cx) / fx * z
+    Y = (v - cy) / fy * z
+    Z = z
+    p3D = torch.stack([X, Y, Z], dim=-1)  # [N_pts, 3]
+
+    # N_pose 个位姿：恒等旋转 + 每个位姿不同的小平移（保证 Zq>0、点仍大致在画面内）
+    eye = torch.eye(3, device=device, dtype=torch.float32).reshape(9)
+    poses = []
+    for i in range(N_pose):
+        t = (urnd(3) - 0.5) * 0.1
+        poses.append(torch.cat([eye, t], dim=0))
+    poses = torch.stack(poses, dim=0)  # [N_pose, 12]
+
+    # 参考帧 2D 点（在 ref 边界内，valid_r=True）
+    p2d_r = torch.stack([
+        urnd(N_pts) * (W - 12) + 6,
+        urnd(N_pts) * (H - 12) + 6,
+    ], dim=-1)  # [N_pts, 2]
+    visible_r = torch.ones(N_pts, dtype=torch.bool, device=device)
+
+    return dict(
+        f_r=f_r, f_q=f_q, c_ref=c_ref, c_query=c_query,
+        cam_data_q=cam_data_q, p3D=p3D, poses=poses,
+        p2d_r=p2d_r, visible_r=visible_r,
+        C=C, H=H, W=W, N_pose=N_pose, N_pts=N_pts,
+    )
+
+
+def run_torch_reference(inp, device="cuda"):
+    cost = DirectAbsoluteCost2()
+    cost.use_gpu_dsm = False
+    # 关闭一切先验与调试打印 -> 纯投影
+    cost.enable_depth_prior = False
+    cost.enable_angle_prior = False
+    cost.depth_debug_print = False
+    cost.depth_debug_verbose = False
+    cost.depth_verify_query_print = False
+    cost.angle_debug_print = False
+
+    N_pose = inp["N_pose"]
+    pose_data_q = inp["poses"].unsqueeze(0)             # [1, N, 12]
+    f_r = inp["f_r"]                                    # [1, C, H, W]
+    f_q = inp["f_q"]
+    cam_data_q = inp["cam_data_q"]                      # [1, N, 6]
+    p3D = inp["p3D"].unsqueeze(0).unsqueeze(0)          # [1, 1, N_pts, 3]
+    c_ref = inp["c_ref"]                                # [1, 1, H, W]
+    c_query = inp["c_query"]
+    p2d_r = inp["p2d_r"].reshape(1, -1, 2)             # [1, N_pts, 2]
+    visible_r = inp["visible_r"].reshape(1, -1)         # [1, N_pts]
+
+    # pose_data_r / cam_data_r 在当前投影逻辑里未被使用，给占位
+    pose_data_r = torch.zeros(1, 1, 12, device=device, dtype=torch.float32)
+    cam_data_r = inp["cam_data_q"][:, :1, :].clone()    # [1, 1, 6]
+
+    neg_grad, Hess, w_loss, valid_query, p2d_q, cost_out = cost.residual_jacobian_batch_quat(
+        pose_data_q, f_r, pose_data_r, cam_data_r, f_q, cam_data_q, p3D,
+        c_ref, c_query, p2d_r, visible_r,
+    )
+    return neg_grad, Hess, valid_query
+
+
+def run_cuda(inp):
+    pose_data_q = inp["poses"].unsqueeze(0).contiguous()        # [1, N, 12]
+    f_r = inp["f_r"].contiguous()
+    f_q = inp["f_q"].contiguous()
+    cam_data_q = inp["cam_data_q"].contiguous()                 # [1, N, 6]
+    p3D = inp["p3D"].unsqueeze(0).contiguous()                  # [1, N_pts, 3]
+    c_ref = inp["c_ref"].contiguous()
+    c_query = inp["c_query"].contiguous()
+    p2d_r = inp["p2d_r"].unsqueeze(0).contiguous()              # [1, N_pts, 2]
+    visible_r = inp["visible_r"].float().unsqueeze(0).contiguous()  # [1, N_pts]
+
+    neg_grad, Hess, cost, valid = direct_abs_cost_cuda.residual_jacobian_p2dr_cuda(
+        pose_data_q, f_r, f_q, cam_data_q, p3D, c_ref, c_query, p2d_r, visible_r,
+    )
+    return neg_grad, Hess, cost, valid
+
+
+def report(name, a, b):
+    a = a.detach().float().cpu()
+    b = b.detach().float().cpu()
+    if a.shape != b.shape:
+        print(f"[{name}] SHAPE MISMATCH torch={tuple(a.shape)} cuda={tuple(b.shape)}")
+        return
+    diff = (a - b).abs()
+    denom = a.abs().clamp(min=1e-6)
+    rel = (diff / denom).max().item()
+    print(f"[{name}] max_abs={diff.max().item():.3e} "
+          f"mean_abs={diff.mean().item():.3e} max_rel={rel:.3e}")
+
+
+def main():
+    assert torch.cuda.is_available(), "需要 CUDA"
+    inp = make_inputs()
+    g_t, H_t, v_t = run_torch_reference(inp)
+    g_c, H_c, c_c, v_c = run_cuda(inp)
+
+    print("== A/B: PyTorch(参考) vs CUDA(p2dr 内核) ==")
+    report("grad", g_t, g_c)
+    report("Hess", H_t, H_c)
+    report("valid", v_t, v_c)
+    # valid 用于 failed 判定，按布尔对比
+    eq_valid = torch.equal((v_t > 0.5).cpu(), (v_c > 0.5).cpu())
+    print(f"[valid bool exact-equal] {eq_valid}")
+
+
+if __name__ == "__main__":
+    main()

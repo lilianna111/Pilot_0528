@@ -1,0 +1,4 @@
+// -------------------------------------------------------------
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
+{
+    m.def("residual_jacobian_batch_quat_cuda", &residual_jacobian_batch_quat_cuda);

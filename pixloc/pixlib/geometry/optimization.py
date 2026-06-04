@@ -82,10 +82,9 @@ def optimizer_step(B: torch.Tensor,
         # [改动点/原理] 同时把无效元素的 B 置 0 -> 解出来 delta = 0，表示“不更新”（避免无效数据影响优化）。
         B = B.masked_fill(~mask[..., None, None], 0.)
 
-    # [保持原策略] 在 CPU 上求解（沿用原实现的 CPU offload）。
-    # 如果你希望全程 GPU 求解，可以再讨论，但要注意数值稳定性/性能权衡。
-    A_ = A.cpu()
-    B_ = B.cpu()
+    # Keep the small linear solve on the original device to avoid GPU<->CPU sync.
+    A_ = A
+    B_ = B
 
     # [改动点/原理] Cholesky 重试机制（核心修复）：
     # - 直接 torch.linalg.cholesky(A_) 一旦遇到非正定就会抛异常并导致进程挂掉；

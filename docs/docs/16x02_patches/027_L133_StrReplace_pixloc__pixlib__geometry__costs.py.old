@@ -1,0 +1,6 @@
+        # === Step 5: loss 和加权 ===
+        system_t0 = time.perf_counter()
+        cost_proj = (res**2).sum(-1)
+        # cost, w_loss_proj, _ = self.loss_fn1(cost)
+    
+        valid_query_for_selection = (valid_q & visible_q).float()

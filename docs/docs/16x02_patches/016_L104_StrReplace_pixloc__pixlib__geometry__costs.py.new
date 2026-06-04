@@ -1,0 +1,5 @@
+            'depth_prep_ms': 0.0,
+            'depth_center_ms': 0.0,
+            'depth_dsm_ms': 0.0,
+            'depth_assemble_ms': 0.0,
+            'depth_fd_ms': 0.0,

@@ -1,0 +1,10 @@
+        grad.data_ptr<float>(),
+        Hess.data_ptr<float>(),
+        cost.data_ptr<float>(),
+        valid.data_ptr<float>());
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess)
+    {
+        printf("fused_p2dr_kernel launch failed: %s\n", cudaGetErrorString(err));
+    }
+    return std::make_tuple(-grad, Hess, cost, valid);

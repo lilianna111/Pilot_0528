@@ -1,0 +1,10 @@
+            depth_fd_t0 = time.perf_counter()
+            # cost_only 只需残差、不需要雅可比，跳过全部 FD；
+            # depth_translation_only 下旋转 3 列最终会被清零（见下方），FD 算了也白算，直接跳过。
+            if cost_only:
+                fd_dims = range(0)
+            elif self.depth_translation_only:
+                fd_dims = range(3, 6)
+            else:
+                fd_dims = range(6)
+            for k in fd_dims:

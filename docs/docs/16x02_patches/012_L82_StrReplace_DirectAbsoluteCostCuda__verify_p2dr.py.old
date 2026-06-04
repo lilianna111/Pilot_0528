@@ -1,0 +1,13 @@
+def main():
+    assert torch.cuda.is_available(), "需要 CUDA"
+    inp = make_inputs()
+    g_t, H_t, v_t = run_torch_reference(inp)
+    g_c, H_c, c_c, v_c = run_cuda(inp)
+
+    print("== A/B: PyTorch(参考) vs CUDA(p2dr 内核) ==")
+    report("grad", g_t, g_c)
+    report("Hess", H_t, H_c)
+    report("valid", v_t, v_c)
+    # valid 用于 failed 判定，按布尔对比
+    eq_valid = torch.equal((v_t > 0.5).cpu(), (v_c > 0.5).cpu())
+    print(f"[valid bool exact-equal] {eq_valid}")

@@ -67,6 +67,7 @@ class DirectAbsoluteCost2:
         self._dsm_cache = {}
         self._wgs84_to_ecef = None
         self.use_gpu_dsm = torch.cuda.is_available()
+        self.use_cuda_p2dr = True
         # 启用深度约束（DSM prior）。
         self.enable_depth_prior = True
         # 关闭角度约束（roll/pitch prior）。开 True 时用固定 scale
@@ -85,7 +86,7 @@ class DirectAbsoluteCost2:
         self.angle_gate_min = 0.2
         # 最终选 pose 时也纳入角度（按有效点数缩放到与重投影可比量级）
         self.angle_selection_weight = 1.0
-        self.angle_debug_print = True
+        self.angle_debug_print = False
         self._angle_prev_mean_deg = None
         # 深度先验强度（与角度先验同样思路：按梯度范数自适应缩放）
         # Follow angle-prior style adaptive scaling for depth.
@@ -114,7 +115,7 @@ class DirectAbsoluteCost2:
         # 最终选 pose 时纳入深度项（按有效点数缩放）
         self.depth_selection_weight = 0.0
         # Debug policy: collect per-call stats and print one summary at the end.
-        self.depth_debug_print = True
+        self.depth_debug_print = False
         self.depth_debug_verbose = False
         self.depth_verify_query_print = False
         self._depth_debug_state = None
@@ -337,16 +338,15 @@ class DirectAbsoluteCost2:
         # Euler/WGS84 round-trips to avoid convention errors.
         if K is None:
             K = [1920, 1080, 1350.0, 1350.0, 960.0, 540.0]
-        _, _, fx, fy, cx, cy = K
 
         if torch.is_tensor(depth):
-            depth = float(depth.detach().cpu().reshape(-1)[0].item())
+            depth_t = depth.detach().to(device=pose_data_q.device, dtype=torch.float64).reshape(-1)[0]
         elif isinstance(depth, np.ndarray):
-            depth = float(depth.reshape(-1)[0])
+            depth_t = torch.tensor(float(depth.reshape(-1)[0]), device=pose_data_q.device, dtype=torch.float64)
         else:
-            depth = float(depth)
+            depth_t = torch.tensor(float(depth), device=pose_data_q.device, dtype=torch.float64)
         if mul is not None:
-            depth = depth * float(mul)
+            depth_t = depth_t * float(mul)
 
         pose = pose_data_q[0] if pose_data_q.ndim == 3 else pose_data_q
         R_w2c = pose[..., :9].view(-1, 3, 3).to(dtype=torch.float64)
@@ -358,16 +358,7 @@ class DirectAbsoluteCost2:
         dd_t = torch.as_tensor(dd, device=pose.device, dtype=torch.float64)
         C_ecef = C_local + origin_t + dd_t
 
-        K_matrix = torch.tensor(
-            [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]],
-            device=pose.device,
-            dtype=torch.float64,
-        )
-        K_inv = torch.inverse(K_matrix)
-        pixel_center = torch.tensor([cx, cy, 1.0], device=pose.device, dtype=torch.float64)
-        cam_vec = K_inv @ (depth * pixel_center)
-        cam_vec = cam_vec.view(1, 3, 1).repeat(R_c2w.shape[0], 1, 1)
-        ray_world = torch.bmm(R_c2w, cam_vec).squeeze(-1)
+        ray_world = R_c2w[:, :, 2] * depth_t
         point_ecef = C_ecef + ray_world
 
         world_points = ECEF_to_WGS84(point_ecef.detach().cpu().numpy())
@@ -656,7 +647,7 @@ class DirectAbsoluteCost2:
         self, pose_data_q, f_r, pose_data_r, cam_data_r, f_q, cam_data_q, p3D: Tensor,
         c_ref, c_query, p2d_r, visible_r, gt_depth=None, gt_roll=None, gt_pitch=None,
         dd=None, mul=None, origin=None, dsm_path=None, render_T_ecef=None,
-        w_depth=None, w_angle=None):
+        cost_only=False, w_depth=None, w_angle=None):
         """
         对多候选查询位姿 batch 计算重投影残差、深度/角度先验的残差与雅可比，
         并返回用于高斯-牛顿的负梯度、Hessian、鲁棒权重等。
@@ -675,6 +666,9 @@ class DirectAbsoluteCost2:
             'angle_setup_ms': 0.0,
             'angle_fd_ms': 0.0,
             'system_ms': 0.0,
+            'prior_pose_cpu_ms': 0.0,
+            'prior_h2d_ms': 0.0,
+            'proj_sync_ms': 0.0,
             'total_ms': 0.0,
         }
         proj_t0 = time.perf_counter()
@@ -684,45 +678,131 @@ class DirectAbsoluteCost2:
         if cam_data_q is not None and torch.is_tensor(cam_data_q) and cam_data_q.numel() >= 6:
             cam_K = cam_data_q[0, 0, :6].detach().cpu().tolist()
 
-        # -------- Step 1: 参考帧特征与有效 mask --------
-        # 在参考帧 2D 点 p2d_r 上插值特征，得到 [1, N, C]
-        fp_r, valid_r, _ = self.interpolate_feature_map(f_r, p2d_r)
-        valid_ref_mask = (valid_r & visible_r).to(torch.float32)  # [1, N]
-        mask = valid_ref_mask.transpose(1, 0)  # [N, 1]
-
-        fp_r = fp_r[0] * mask   # [N, C]，无效点置 0
-        p3D = p3D[0] * mask     # [N, 3]
-        fp_r = fp_r.repeat(1, num_init_pose, 1, 1)
-        p3D = p3D.repeat(1, num_init_pose, 1, 1)
-        fp_r = torch.nn.functional.normalize(fp_r, dim=-1)
-
-        # -------- Step 2: 用候选位姿把参考 3D 点变到查询相机并投影 --------
-        p3d_q = transform_p3d(pose_data_q, p3D)   # 体到相机的 3D
-        p2d_q, visible_q = project_p3d(cam_data_q, p3d_q)
-        p2d_q = p2d_q * mask.T.view(1, 1, -1, 1)  # 无效点投影坐标置 0
-
-        # -------- Step 3: 在查询帧上按 p2d_q 插值特征与图像梯度 --------
-        fp_q, valid_q, J_f = self.interpolate_feature_map(
-            f_q, p2d_q.reshape(1, -1, 2), return_gradients=True
+        proj_device = f_q.device
+        proj_dtype = f_q.dtype
+        depth_prior_active = (
+            self.enable_depth_prior
+            and render_T_ecef is not None
+            and gt_depth is not None
+            and dsm_path is not None
         )
-        fp_q = fp_q.view(1, num_init_pose, -1, fp_q.shape[-1])
-        valid_q = valid_q.view(1, num_init_pose, -1)
-        J_f = J_f.view(1, num_init_pose, -1, J_f.shape[-2], J_f.shape[-1])
-        visible_q = visible_q.view(1, num_init_pose, -1)
-        res = fp_q - fp_r  # 重投影残差 [1, num_init_pose, N, C]
+        angle_prior_active = (
+            self.enable_angle_prior
+            and render_T_ecef is not None
+            and (gt_roll is not None or gt_pitch is not None)
+        )
 
-        # -------- Step 4: 重投影残差对位姿的雅可比 J = J_f @ J_p2d_p3d @ J_p3d_pose --------
-        R = pose_data_q[..., :9].view(1, -1, 3, 3)
-        J_p3d_rot = R[:, :, None].matmul(-skew_symmetric(p3D))
-        J_p3d_tran = R[:, :, None].expand(-1, -1, J_p3d_rot.shape[2], -1, -1)
-        J_p3d_pose = torch.cat((J_p3d_rot, J_p3d_tran), dim=-1)
+        def _to_cpu_for_prior(x):
+            return x.detach().cpu() if torch.is_tensor(x) else x
 
-        fx, fy = cam_data_q[:, :, 2], cam_data_q[:, :, 3]
-        zero = torch.zeros_like(fx)
-        f_diag_embed = torch.stack([fx, zero, zero, fy], dim=-1).reshape(1, -1, 1, 2, 2)
-        J_p2d_p3d = f_diag_embed @ J_project(p3d_q)
-        J = J_f @ J_p2d_p3d @ J_p3d_pose  # [1, num_init_pose, N, C, 6]，特征对 6DoF 的雅可比
-        timing['proj_ms'] = float((time.perf_counter() - proj_t0) * 1e3)
+        prior_pose_cpu_t0 = time.perf_counter()
+        pose_data_q_prior = pose_data_q
+        gt_depth_prior = gt_depth
+        gt_roll_prior = gt_roll
+        gt_pitch_prior = gt_pitch
+        origin_prior = origin
+        dd_prior = dd
+        render_T_ecef_prior = render_T_ecef
+        if getattr(self, "use_cuda_p2dr", False) and (depth_prior_active or angle_prior_active):
+            if torch.is_tensor(pose_data_q) and pose_data_q.is_cuda:
+                pose_data_q_prior = pose_data_q.detach().cpu()
+            gt_depth_prior = _to_cpu_for_prior(gt_depth)
+            gt_roll_prior = _to_cpu_for_prior(gt_roll)
+            gt_pitch_prior = _to_cpu_for_prior(gt_pitch)
+            origin_prior = _to_cpu_for_prior(origin)
+            dd_prior = _to_cpu_for_prior(dd)
+            render_T_ecef_prior = _to_cpu_for_prior(render_T_ecef)
+            timing['prior_pose_cpu_ms'] = float((time.perf_counter() - prior_pose_cpu_t0) * 1e3)
+
+        _cuda_ok = False
+        neg_grad_cuda = Hess_cuda = cost_raw_cuda = valid_cuda = None
+        p2d_q = None
+        J = None
+
+        if getattr(self, "use_cuda_p2dr", False):
+            try:
+                try:
+                    import direct_abs_cost_cuda
+                except ImportError:
+                    import importlib
+                    import sys
+                    from pathlib import Path
+                    ext_dir = Path(__file__).resolve().parents[3] / "DirectAbsoluteCostCuda"
+                    if str(ext_dir) not in sys.path:
+                        sys.path.insert(0, str(ext_dir))
+                    direct_abs_cost_cuda = importlib.import_module("direct_abs_cost_cuda")
+
+                neg_grad_cuda, Hess_cuda, cost_raw_cuda, valid_cuda = (
+                    direct_abs_cost_cuda.residual_jacobian_p2dr_cuda(
+                        pose_data_q.contiguous().float(),
+                        f_r.contiguous().float(),
+                        f_q.contiguous().float(),
+                        cam_data_q.contiguous().float(),
+                        p3D.reshape(1, -1, 3).contiguous().float(),
+                        c_ref.contiguous().float(),
+                        c_query.contiguous().float(),
+                        p2d_r.reshape(1, -1, 2).contiguous().float(),
+                        visible_r.reshape(1, -1).float().contiguous(),
+                    )
+                )
+                _cuda_ok = True
+                p2d_q = torch.zeros(
+                    1, num_init_pose, cost_raw_cuda.shape[-1], 2,
+                    device=proj_device, dtype=proj_dtype,
+                )
+                timing['proj_ms'] = float((time.perf_counter() - proj_t0) * 1e3)
+            except Exception:
+                _cuda_ok = False
+
+        if not _cuda_ok:
+            # -------- Step 1: 参考帧特征与有效 mask --------
+            # 在参考帧 2D 点 p2d_r 上插值特征，得到 [1, N, C]
+            fp_r, valid_r, _ = self.interpolate_feature_map(f_r, p2d_r)
+            valid_ref_mask = (valid_r & visible_r).to(torch.float32)  # [1, N]
+            mask = valid_ref_mask.transpose(1, 0)  # [N, 1]
+
+            fp_r = fp_r[0] * mask   # [N, C]，无效点置 0
+            p3D = p3D[0] * mask     # [N, 3]
+            fp_r = fp_r.repeat(1, num_init_pose, 1, 1)
+            p3D = p3D.repeat(1, num_init_pose, 1, 1)
+            fp_r = torch.nn.functional.normalize(fp_r, dim=-1)
+
+            # -------- Step 2: 用候选位姿把参考 3D 点变到查询相机并投影 --------
+            p3d_q = transform_p3d(pose_data_q, p3D)   # 体到相机的 3D
+            p2d_q, visible_q = project_p3d(cam_data_q, p3d_q)
+            p2d_q = p2d_q * mask.T.view(1, 1, -1, 1)  # 无效点投影坐标置 0
+
+            # -------- Step 3: 在查询帧上按 p2d_q 插值特征与图像梯度 --------
+            fp_q, valid_q, J_f = self.interpolate_feature_map(
+                f_q, p2d_q.reshape(1, -1, 2), return_gradients=not cost_only
+            )
+            fp_q = fp_q.view(1, num_init_pose, -1, fp_q.shape[-1])
+            valid_q = valid_q.view(1, num_init_pose, -1)
+            visible_q = visible_q.view(1, num_init_pose, -1)
+            res = fp_q - fp_r  # 重投影残差 [1, num_init_pose, N, C]
+
+            # -------- Step 4: 重投影残差对位姿的雅可比 J = J_f @ J_p2d_p3d @ J_p3d_pose --------
+            if not cost_only:
+                J_f = J_f.view(1, num_init_pose, -1, J_f.shape[-2], J_f.shape[-1])
+                R = pose_data_q[..., :9].view(1, -1, 3, 3)
+                J_p3d_rot = R[:, :, None].matmul(-skew_symmetric(p3D))
+                J_p3d_tran = R[:, :, None].expand(-1, -1, J_p3d_rot.shape[2], -1, -1)
+                J_p3d_pose = torch.cat((J_p3d_rot, J_p3d_tran), dim=-1)
+
+                fx, fy = cam_data_q[:, :, 2], cam_data_q[:, :, 3]
+                zero = torch.zeros_like(fx)
+                f_diag_embed = torch.stack([fx, zero, zero, fy], dim=-1).reshape(1, -1, 1, 2, 2)
+                J_p2d_p3d = f_diag_embed @ J_project(p3d_q)
+                J = J_f @ J_p2d_p3d @ J_p3d_pose  # [1, num_init_pose, N, C, 6]
+            timing['proj_ms'] = float((time.perf_counter() - proj_t0) * 1e3)
+
+        prior_results_on_cpu = (
+            _cuda_ok
+            and torch.is_tensor(pose_data_q_prior)
+            and pose_data_q_prior.device.type == "cpu"
+            and torch.device(proj_device).type == "cuda"
+        )
+        prior_result_device = torch.device("cpu") if prior_results_on_cpu else proj_device
 
         # =========深度约束=========
         # === Step 6: Soft depth + angle priors (adaptive scaling) ===
@@ -777,133 +857,131 @@ class DirectAbsoluteCost2:
         # 深度残差/雅可比归一化到与投影同量级，便于共享鲁棒核与自适应缩放。
         DEPTH_NORM = 10.0
 
-        if (
-            self.enable_depth_prior
-            and render_T_ecef is not None
-            and gt_depth is not None
-            and dsm_path is not None
-        ):
+        if depth_prior_active:
             depth_t0 = time.perf_counter()
-            if torch.is_tensor(gt_depth):
-                depth_real = float(gt_depth.detach().cpu().reshape(-1)[0].item())
-            elif isinstance(gt_depth, np.ndarray):
-                depth_real = float(gt_depth.reshape(-1)[0])
+            if torch.is_tensor(gt_depth_prior):
+                depth_real = float(gt_depth_prior.reshape(-1)[0].item())
+            elif isinstance(gt_depth_prior, np.ndarray):
+                depth_real = float(gt_depth_prior.reshape(-1)[0])
             else:
-                depth_real = float(gt_depth)
+                depth_real = float(gt_depth_prior)
 
             if cam_K is None:
                 cam_K = [1920, 1080, 1350.0, 1350.0, 960.0, 540.0]
             _, _, fx, fy, cx, cy = cam_K
 
-            pose = pose_data_q[0] if pose_data_q.ndim == 3 else pose_data_q
+            pose = pose_data_q_prior[0] if pose_data_q_prior.ndim == 3 else pose_data_q_prior
             R_w2c = pose[..., :9].view(-1, 3, 3).to(dtype=torch.float64)
             t_w2c = pose[..., 9:].view(-1, 3).to(dtype=torch.float64)
-            R_c2w = R_w2c.transpose(1, 2)
 
-            C_local = -torch.bmm(R_c2w, t_w2c.unsqueeze(-1)).squeeze(-1)
-            if origin is not None and dd is not None:
-                origin_t = torch.as_tensor(origin, device=pose.device, dtype=torch.float64)
-                dd_t = torch.as_tensor(dd, device=pose.device, dtype=torch.float64)
-                C_ecef = C_local + origin_t + dd_t
+            if cost_only:
+                fd_dims = []
+            elif self.depth_translation_only:
+                fd_dims = [3, 4, 5]
             else:
-                C_ecef = C_local + torch.as_tensor(render_T_ecef, device=pose.device, dtype=torch.float64)
-
-            depth_center_t0 = time.perf_counter()
-            if origin is not None and dd is not None:
-                center_points = self._center_points_from_pose_ecef(
-                    pose_data_q, depth_real, K=cam_K, origin=origin, dd=dd, mul=None
-                )
-            else:
-                # Keep depth geometry fully consistent with pose update:
-                # compute center-ray 3D point directly in ECEF from pose,
-                # instead of WGS84/Euler round-trip conversion.
-                center_points = self._center_points_from_pose_ecef(
-                    pose_data_q,
-                    depth_real,
-                    K=cam_K,
-                    origin=render_T_ecef,
-                    dd=np.zeros(3, dtype=np.float64),
-                    mul=None,
-                )
-            timing['depth_center_ms'] += float((time.perf_counter() - depth_center_t0) * 1e3)
-
-            depth_dsm_t0 = time.perf_counter()
-            dsm_heights = self._query_dsm_heights(
-                center_points, dsm_path, use_gpu=self.use_gpu_dsm
-            )
-            timing['depth_dsm_ms'] += float((time.perf_counter() - depth_dsm_t0) * 1e3)
-            center_points_np = np.asarray(center_points, dtype=np.float64)
-            dsm_heights_np = np.asarray(dsm_heights, dtype=np.float64)
-
-            base_residuals = center_points_np[:, 2] - dsm_heights_np
-            valid_mask = ~np.isnan(base_residuals)
-            base_residuals = np.nan_to_num(base_residuals, nan=0.0)
-
-            # Numerical Jacobian for depth residual w.r.t. the SAME pose update rule
-            # used by optimizer: T <- T @ T_delta.
-            # This avoids convention/sign mismatch from closed-form derivatives.
-            base_residuals_raw = base_residuals.copy()
+                fd_dims = [0, 1, 2, 3, 4, 5]
             eps_fd_rot = np.deg2rad(float(self.depth_fd_eps_rot_deg))
             eps_fd_trans = float(self.depth_fd_eps_trans)
-            J_depth = np.zeros((num_init_pose, 6), dtype=np.float64)
 
             R_base = R_w2c
             t_base = t_w2c
 
-            def _depth_residual_for_pose(pose_in: Tensor) -> np.ndarray:
-                if origin is not None and dd is not None:
-                    center_pts = self._center_points_from_pose_ecef(
-                        pose_in, depth_real, K=cam_K, origin=origin, dd=dd, mul=None
+            depth_fd_t0 = time.perf_counter()
+            fd_eps = []
+            use_fast_translation_depth = self.depth_translation_only
+            if use_fast_translation_depth:
+                num_variants = 1 + len(fd_dims)
+                fd_eps = [eps_fd_trans for _ in fd_dims]
+            else:
+                variants_R = [R_base]
+                variants_t = [t_base]
+                for k in fd_dims:
+                    if k < 3:
+                        dvec = torch.zeros(num_init_pose, 3, device=pose.device, dtype=torch.float64)
+                        dvec[:, k] = eps_fd_rot
+                        dR = so3exp_map(dvec)
+                        variants_R.append(torch.bmm(R_base, dR))
+                        variants_t.append(t_base)
+                        fd_eps.append(eps_fd_rot)
+                    else:
+                        variants_R.append(R_base)
+                        variants_t.append(t_base + R_base[:, :, k - 3] * eps_fd_trans)
+                        fd_eps.append(eps_fd_trans)
+
+                num_variants = len(variants_R)
+                R_all = torch.cat(variants_R, dim=0)
+                t_all = torch.cat(variants_t, dim=0)
+                pose_batch = torch.cat(
+                    [R_all.reshape(-1, 9), t_all], dim=-1
+                ).unsqueeze(0)
+            timing['depth_fd_ms'] += float((time.perf_counter() - depth_fd_t0) * 1e3)
+
+            depth_center_t0 = time.perf_counter()
+            if use_fast_translation_depth:
+                R_c2w = R_base.transpose(1, 2)
+                C_local = -torch.bmm(R_c2w, t_base.unsqueeze(-1)).squeeze(-1)
+                if origin_prior is not None and dd_prior is not None:
+                    origin_t = torch.as_tensor(origin_prior, device=pose.device, dtype=torch.float64)
+                    dd_t = torch.as_tensor(dd_prior, device=pose.device, dtype=torch.float64)
+                else:
+                    origin_t = torch.as_tensor(render_T_ecef_prior, device=pose.device, dtype=torch.float64)
+                    dd_t = torch.zeros(3, device=pose.device, dtype=torch.float64)
+
+                base_points_ecef = C_local + origin_t + dd_t + R_c2w[:, :, 2] * depth_real
+                point_variants = [base_points_ecef]
+                for k in fd_dims:
+                    delta = torch.zeros_like(base_points_ecef)
+                    delta[:, k - 3] = eps_fd_trans
+                    point_variants.append(base_points_ecef - delta)
+                points_ecef_all = torch.cat(point_variants, dim=0)
+                center_points_all = ECEF_to_WGS84(points_ecef_all.detach().cpu().numpy()).tolist()
+            else:
+                if origin_prior is not None and dd_prior is not None:
+                    center_points_all = self._center_points_from_pose_ecef(
+                        pose_batch, depth_real, K=cam_K, origin=origin_prior, dd=dd_prior, mul=None
                     )
                 else:
-                    center_pts = self._center_points_from_pose_ecef(
-                        pose_in,
+                    # Keep depth geometry fully consistent with pose update:
+                    # compute center-ray 3D point directly in ECEF from pose.
+                    center_points_all = self._center_points_from_pose_ecef(
+                        pose_batch,
                         depth_real,
                         K=cam_K,
-                        origin=render_T_ecef,
+                        origin=render_T_ecef_prior,
                         dd=np.zeros(3, dtype=np.float64),
                         mul=None,
                     )
-                dsm_k = self._query_dsm_heights(
-                    center_pts, dsm_path, use_gpu=self.use_gpu_dsm
-                )
-                center_pts_np = np.asarray(center_pts, dtype=np.float64)
-                dsm_k_np = np.asarray(dsm_k, dtype=np.float64)
-                r_k = center_pts_np[:, 2] - dsm_k_np
-                return r_k
+            timing['depth_center_ms'] += float((time.perf_counter() - depth_center_t0) * 1e3)
+
+            depth_dsm_t0 = time.perf_counter()
+            dsm_heights_all = self._query_dsm_heights(
+                center_points_all, dsm_path, use_gpu=self.use_gpu_dsm
+            )
+            timing['depth_dsm_ms'] += float((time.perf_counter() - depth_dsm_t0) * 1e3)
+
+            center_points_np = np.asarray(center_points_all, dtype=np.float64)
+            dsm_heights_np = np.asarray(dsm_heights_all, dtype=np.float64)
+            res_all = (center_points_np[:, 2] - dsm_heights_np).reshape(
+                num_variants, num_init_pose
+            )
+            valid_all = ~np.isnan(res_all)
+
+            base_residuals_raw = res_all[0].copy()
+            valid_mask = valid_all[0]
+            base_residuals = np.nan_to_num(base_residuals_raw, nan=0.0)
 
             depth_fd_t0 = time.perf_counter()
-            for k in range(6):
-                dR = torch.eye(3, device=pose.device, dtype=torch.float64).unsqueeze(0).repeat(
-                    num_init_pose, 1, 1
-                )
-                dt = torch.zeros(num_init_pose, 3, device=pose.device, dtype=torch.float64)
-                if k < 3:
-                    dvec = torch.zeros(num_init_pose, 3, device=pose.device, dtype=torch.float64)
-                    dvec[:, k] = eps_fd_rot
-                    dR = so3exp_map(dvec)
-                    eps_used = eps_fd_rot
-                else:
-                    dt[:, k - 3] = eps_fd_trans
-                    eps_used = eps_fd_trans
-
-                # Right-multiplied increment in camera frame:
-                # R' = R @ dR, t' = R @ dt + t
-                R_pert = torch.bmm(R_base, dR)
-                t_pert = torch.bmm(R_base, dt.unsqueeze(-1)).squeeze(-1) + t_base
-                pose_pert = torch.cat([R_pert.reshape(num_init_pose, -1), t_pert], dim=-1).unsqueeze(0)
-
-                fd_eval_t0 = time.perf_counter()
-                r_pert = _depth_residual_for_pose(pose_pert)
-                timing['depth_fd_ms'] += float((time.perf_counter() - fd_eval_t0) * 1e3)
-                valid_pert = ~np.isnan(r_pert)
-                valid_both = valid_mask & valid_pert
+            J_depth = np.zeros((num_init_pose, 6), dtype=np.float64)
+            for vi, k in enumerate(fd_dims):
+                r_pert = res_all[vi + 1]
+                valid_both = valid_mask & valid_all[vi + 1]
                 col = np.zeros((num_init_pose,), dtype=np.float64)
                 if np.any(valid_both):
                     col[valid_both] = (
-                        (r_pert[valid_both] - base_residuals_raw[valid_both]) / eps_used
+                        (r_pert[valid_both] - base_residuals_raw[valid_both]) / fd_eps[vi]
                     )
                 J_depth[:, k] = col
+            timing['depth_fd_ms'] += float((time.perf_counter() - depth_fd_t0) * 1e3)
 
             J_depth = np.nan_to_num(J_depth, nan=0.0)
             if self.depth_translation_only:
@@ -913,14 +991,14 @@ class DirectAbsoluteCost2:
             base_residuals = base_residuals / DEPTH_NORM
             J_depth = J_depth / DEPTH_NORM
 
-            depth_res = torch.from_numpy(base_residuals).to(device=J.device, dtype=J.dtype).view(
+            depth_res = torch.from_numpy(base_residuals).to(device=prior_result_device, dtype=proj_dtype).view(
                 1, num_init_pose, 1
             )
-            J_depth_tensor = torch.from_numpy(J_depth).to(device=J.device, dtype=J.dtype).view(
+            J_depth_tensor = torch.from_numpy(J_depth).to(device=prior_result_device, dtype=proj_dtype).view(
                 1, num_init_pose, 1, 6
             )
             valid_depth = torch.from_numpy(valid_mask.astype(np.float32)).to(
-                device=J.device, dtype=J.dtype
+                device=prior_result_device, dtype=proj_dtype
             ).view(1, num_init_pose, 1)
 
             if self.depth_debug_verbose and self.iter <= 3:
@@ -948,11 +1026,7 @@ class DirectAbsoluteCost2:
         # - 使用外部提供的 gt_roll / gt_pitch（单位：度）作为参考，约束当前候选位姿的 roll/pitch
         # - roll/pitch 的定义来自“相机姿态在局部 ENU 坐标系中的欧拉角（xyz/Tait-Bryan）”
         # - 该 prior 只对旋转自由度起作用，所以它的 Jacobian 只填前 3 维（旋转），平移导数为 0
-        if (
-            self.enable_angle_prior
-            and render_T_ecef is not None
-            and (gt_roll is not None or gt_pitch is not None)
-        ):
+        if angle_prior_active:
             angle_t0 = time.perf_counter()
             # === 角度约束：roll 和 pitch 使用 gt_roll 和 gt_pitch（解析法）===
             # （若未进入此分支：检查 render_T_ecef 是否传入、gt_roll/gt_pitch 是否有值）
@@ -964,7 +1038,7 @@ class DirectAbsoluteCost2:
             # 好处：稳定、可控、不会引入差分步长超参。
             
             # 提取位姿信息
-            pose = pose_data_q[0] if pose_data_q.ndim == 3 else pose_data_q
+            pose = pose_data_q_prior[0] if pose_data_q_prior.ndim == 3 else pose_data_q_prior
             R_w2c = pose[..., :9].view(-1, 3, 3).to(dtype=torch.float64)  # [num_init_pose, 3, 3]
             
             # 计算相机中心在 ECEF 坐标系中的位置（用于确定局部 ENU 的朝向）。
@@ -976,12 +1050,12 @@ class DirectAbsoluteCost2:
             R_c2w = R_w2c.transpose(-1, -2)  # [num_init_pose, 3, 3]
             C_local = -torch.bmm(R_c2w, t_w2c.unsqueeze(-1)).squeeze(-1)  # [num_init_pose, 3]
             
-            if origin is not None and dd is not None:
-                origin_t = torch.as_tensor(origin, device=pose.device, dtype=torch.float64)
-                dd_t = torch.as_tensor(dd, device=pose.device, dtype=torch.float64)
+            if origin_prior is not None and dd_prior is not None:
+                origin_t = torch.as_tensor(origin_prior, device=pose.device, dtype=torch.float64)
+                dd_t = torch.as_tensor(dd_prior, device=pose.device, dtype=torch.float64)
                 C_ecef = C_local + origin_t + dd_t
             else:
-                C_ecef = C_local + torch.as_tensor(render_T_ecef, device=pose.device, dtype=torch.float64)
+                C_ecef = C_local + torch.as_tensor(render_T_ecef_prior, device=pose.device, dtype=torch.float64)
             
             angle_setup_t0 = time.perf_counter()
             # 转换到 WGS84 获取经纬度（只用于构建 ENU 基底）。
@@ -1059,31 +1133,35 @@ class DirectAbsoluteCost2:
                 pitch = -pitch_euler
                 return roll, pitch
 
-            J_roll_cols = []
-            J_pitch_cols = []
-            base_roll, base_pitch = _extract_roll_pitch_from_R_pose(R_pose_in_enu)
-            angle_fd_t0 = time.perf_counter()
-            for k in range(3):
-                dvec = torch.zeros(num_init_pose, 3, device=pose.device, dtype=torch.float64)
-                dvec[:, k] = eps_fd
-                dR = so3exp_map(dvec)  # [num_init_pose, 3, 3]
-                R_w2c_pert = torch.bmm(R_w2c, dR)  # 与 T = T @ T_delta 的右乘增量一致
+            base_roll, base_pitch = roll_base, pitch_base
+            if not cost_only:
+                angle_fd_t0 = time.perf_counter()
+                dvec_all = torch.zeros(3, num_init_pose, 3, device=pose.device, dtype=torch.float64)
+                axis = torch.arange(3, device=pose.device)
+                dvec_all[axis, :, axis] = eps_fd
+                dR_all = so3exp_map(dvec_all.reshape(-1, 3))  # [3*num_init_pose, 3, 3]
+
+                R_w2c_all = R_w2c.unsqueeze(0).expand(3, -1, -1, -1).reshape(-1, 3, 3)
+                R_w2c_pert = torch.bmm(R_w2c_all, dR_all)  # 与 T = T @ T_delta 的右乘增量一致
                 R_c2w_pert = R_w2c_pert.transpose(-1, -2)
                 R_c2w_pert_prep = R_c2w_pert.clone()
                 R_c2w_pert_prep[:, :, 1] *= -1
                 R_c2w_pert_prep[:, :, 2] *= -1
-                R_pose_pert = torch.bmm(rot_enu_in_ecef_T, R_c2w_pert_prep)
+
+                rot_enu_in_ecef_T_all = (
+                    rot_enu_in_ecef_T.unsqueeze(0).expand(3, -1, -1, -1).reshape(-1, 3, 3)
+                )
+                R_pose_pert = torch.bmm(rot_enu_in_ecef_T_all, R_c2w_pert_prep)
                 roll_pert, pitch_pert = _extract_roll_pitch_from_R_pose(R_pose_pert)
 
+                base_roll_all = base_roll.unsqueeze(0).expand(3, -1).reshape(-1)
+                base_pitch_all = base_pitch.unsqueeze(0).expand(3, -1).reshape(-1)
                 # 使用 wrap 后差值，避免跨越 ±pi 时数值跳变
-                droll = torch.remainder(roll_pert - base_roll + np.pi, 2.0 * np.pi) - np.pi
-                dpitch = torch.remainder(pitch_pert - base_pitch + np.pi, 2.0 * np.pi) - np.pi
-                J_roll_cols.append(droll / eps_fd)
-                J_pitch_cols.append(dpitch / eps_fd)
-            timing['angle_fd_ms'] += float((time.perf_counter() - angle_fd_t0) * 1e3)
-
-            J_roll = torch.stack(J_roll_cols, dim=-1)   # [num_init_pose, 3]
-            J_pitch = torch.stack(J_pitch_cols, dim=-1) # [num_init_pose, 3]
+                droll = torch.remainder(roll_pert - base_roll_all + np.pi, 2.0 * np.pi) - np.pi
+                dpitch = torch.remainder(pitch_pert - base_pitch_all + np.pi, 2.0 * np.pi) - np.pi
+                J_roll = (droll / eps_fd).view(3, num_init_pose).transpose(0, 1)
+                J_pitch = (dpitch / eps_fd).view(3, num_init_pose).transpose(0, 1)
+                timing['angle_fd_ms'] += float((time.perf_counter() - angle_fd_t0) * 1e3)
 
             # 角度残差的单位与 wrap：
             # - 输入 gt_roll/gt_pitch 通常以“度”为单位（来自 IMU 或外部姿态源）
@@ -1103,8 +1181,8 @@ class DirectAbsoluteCost2:
                     return torch.tensor([v], device=device, dtype=torch.float64)
                 return torch.tensor([float(x)], device=device, dtype=torch.float64)
 
-            gt_roll_deg_t = _to_deg_tensor(gt_roll, device=pose.device)
-            gt_pitch_deg_t = _to_deg_tensor(gt_pitch, device=pose.device)
+            gt_roll_deg_t = _to_deg_tensor(gt_roll_prior, device=pose.device)
+            gt_pitch_deg_t = _to_deg_tensor(gt_pitch_prior, device=pose.device)
             if gt_roll_deg_t.numel() == 1:
                 gt_roll_deg_t = gt_roll_deg_t.expand(num_init_pose)
             if gt_pitch_deg_t.numel() == 1:
@@ -1120,19 +1198,20 @@ class DirectAbsoluteCost2:
                 [torch.deg2rad(roll_diff_deg), torch.deg2rad(pitch_diff_deg)],
                 dim=-1,
             )  # [num_init_pose, 2]
-            J_angle_rot = torch.stack([J_roll, J_pitch], dim=1)  # [num_init_pose, 2, 3]
 
             # 转换为与 J 相同的 dtype
-            angle_res = angle_r.to(dtype=J.dtype)  # [num_init_pose, 2]
-            J_angle_rot = J_angle_rot.to(dtype=J.dtype)  # [num_init_pose, 2, 3]
-            
-            # 扩展 J_angle 到完整的 6 自由度（后 3 个平移分量为 0）：
-            # 角度 prior 只约束旋转，因此：
-            #   d(roll,pitch)/d(t) = 0
-            #   d(roll,pitch)/d(ω) = J_angle_rot
-            J_angle_full = torch.zeros(num_init_pose, 2, 6, device=J.device, dtype=J.dtype)
-            J_angle_full[:, :, :3] = J_angle_rot  # 只有旋转部分有值
-            J_angle_tensor = J_angle_full.view(1, num_init_pose, 2, 6)
+            angle_res = angle_r.to(device=prior_result_device, dtype=proj_dtype)  # [num_init_pose, 2]
+            if not cost_only:
+                J_angle_rot = torch.stack([J_roll, J_pitch], dim=1)  # [num_init_pose, 2, 3]
+                J_angle_rot = J_angle_rot.to(device=prior_result_device, dtype=proj_dtype)  # [num_init_pose, 2, 3]
+
+                # 扩展 J_angle 到完整的 6 自由度（后 3 个平移分量为 0）：
+                # 角度 prior 只约束旋转，因此：
+                #   d(roll,pitch)/d(t) = 0
+                #   d(roll,pitch)/d(ω) = J_angle_rot
+                J_angle_full = torch.zeros(num_init_pose, 2, 6, device=prior_result_device, dtype=proj_dtype)
+                J_angle_full[:, :, :3] = J_angle_rot  # 只有旋转部分有值
+                J_angle_tensor = J_angle_full.view(1, num_init_pose, 2, 6)
             angle_res = angle_res.view(1, num_init_pose, 2)
             
             # 打印候选pose的角度和角度残差（用于调试）
@@ -1156,11 +1235,30 @@ class DirectAbsoluteCost2:
             timing['angle_ms'] = float((time.perf_counter() - angle_t0) * 1e3)
 
         # === Step 5: loss 和加权 ===
+        if _cuda_ok and torch.is_tensor(cost_raw_cuda) and cost_raw_cuda.is_cuda:
+            proj_sync_t0 = time.perf_counter()
+            torch.cuda.current_stream(cost_raw_cuda.device).synchronize()
+            timing['proj_sync_ms'] = float((time.perf_counter() - proj_sync_t0) * 1e3)
+
+        if prior_results_on_cpu:
+            prior_h2d_t0 = time.perf_counter()
+            if depth_res is not None:
+                depth_res = depth_res.to(device=proj_device, dtype=proj_dtype)
+            if J_depth_tensor is not None:
+                J_depth_tensor = J_depth_tensor.to(device=proj_device, dtype=proj_dtype)
+            if valid_depth is not None:
+                valid_depth = valid_depth.to(device=proj_device, dtype=proj_dtype)
+            if angle_res is not None:
+                angle_res = angle_res.to(device=proj_device, dtype=proj_dtype)
+            if J_angle_tensor is not None:
+                J_angle_tensor = J_angle_tensor.to(device=proj_device, dtype=proj_dtype)
+            timing['prior_h2d_ms'] = float((time.perf_counter() - prior_h2d_t0) * 1e3)
+
         system_t0 = time.perf_counter()
-        cost_proj = (res**2).sum(-1)
+        cost_proj = cost_raw_cuda if _cuda_ok else (res**2).sum(-1)
         # cost, w_loss_proj, _ = self.loss_fn1(cost)
     
-        valid_query_for_selection = (valid_q & visible_q).float()
+        valid_query_for_selection = valid_cuda if _cuda_ok else (valid_q & visible_q).float()
         valid_count = valid_query_for_selection.sum(dim=-1, keepdim=True).clamp(min=1.0)
         # 候选打分时把“有效点数量差异”归一化，避免低有效点候选因总和更小被误选
         valid_norm = float(cost_proj.shape[-1]) / valid_count
@@ -1209,26 +1307,37 @@ class DirectAbsoluteCost2:
             cost, w_loss_proj, _ = self.loss_fn1(cost_proj_for_selection)
             cost = cost * valid_norm
 
-        valid_query = (valid_q & visible_q).float()
-        weight_loss_proj = w_loss_proj * valid_query
+        if cost_only:
+            timing['system_ms'] = float((time.perf_counter() - system_t0) * 1e3)
+            timing['total_ms'] = float((time.perf_counter() - eval_t0) * 1e3)
+            self.last_eval_timing = timing
+            return None, None, None, None, p2d_q, cost
 
-        weight_q, _, _ = self.interpolate_feature_map(c_query, p2d_q.reshape(1, -1, 2))
-        weight_q = weight_q.view(1, num_init_pose, -1, weight_q.shape[-1])
+        valid_query = valid_cuda if _cuda_ok else (valid_q & visible_q).float()
 
-        weight_r, _, _ = self.interpolate_feature_map(c_ref, p2d_r)
-        weight_r = weight_r * mask.T.view(1, -1, 1)  # [N, C]
-        weight_r = weight_r.repeat(1, num_init_pose, 1, 1)
+        if _cuda_ok:
+            grad_proj = -neg_grad_cuda
+            Hess_proj = Hess_cuda
+        else:
+            weight_loss_proj = w_loss_proj * valid_query
 
-        w_unc = weight_q.squeeze(-1) * weight_r.squeeze(-1)  # [B, num_init_pose, N]
-        weights_proj = weight_loss_proj * w_unc
+            weight_q, _, _ = self.interpolate_feature_map(c_query, p2d_q.reshape(1, -1, 2))
+            weight_q = weight_q.view(1, num_init_pose, -1, weight_q.shape[-1])
 
-        grad_proj = (J * res[..., :, :, None]).sum(dim=-2)  # [1, num_init_pose, N, 6]
-        grad_proj = weights_proj[:, :, :, None] * grad_proj
-        grad_proj = grad_proj.sum(-2)  # [1, num_init_pose, 6]
+            weight_r, _, _ = self.interpolate_feature_map(c_ref, p2d_r)
+            weight_r = weight_r * mask.T.view(1, -1, 1)  # [N, C]
+            weight_r = weight_r.repeat(1, num_init_pose, 1, 1)
 
-        Hess_proj = J.permute(0, 1, 2, 4, 3) @ J  # [1, num_init_pose, N, 6, 6]
-        Hess_proj = weights_proj[:, :, :, None, None] * Hess_proj
-        Hess_proj = Hess_proj.sum(-3)  # [1, num_init_pose, 6, 6]
+            w_unc = weight_q.squeeze(-1) * weight_r.squeeze(-1)  # [B, num_init_pose, N]
+            weights_proj = weight_loss_proj * w_unc
+
+            grad_proj = (J * res[..., :, :, None]).sum(dim=-2)  # [1, num_init_pose, N, 6]
+            grad_proj = weights_proj[:, :, :, None] * grad_proj
+            grad_proj = grad_proj.sum(-2)  # [1, num_init_pose, 6]
+
+            Hess_proj = J.permute(0, 1, 2, 4, 3) @ J  # [1, num_init_pose, N, 6, 6]
+            Hess_proj = weights_proj[:, :, :, None, None] * Hess_proj
+            Hess_proj = Hess_proj.sum(-3)  # [1, num_init_pose, 6, 6]
 
         grad = grad_proj
         Hess = Hess_proj
