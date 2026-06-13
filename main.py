@@ -164,7 +164,7 @@ class DualProcessTask:
         self.mul = self.refine_conf['mul']
         # self.estimated_pose = os.path.join(folder_path, 'estimation', 'FPVLoc@'+output_name +'.txt') #'FPVLoc@'+ dataset_name +'.txt'
         # output_folder = "/media/amax/AE0E2AFD0E2ABE69/datasets/outputs/FPVLoc_depth"
-        output_folder = "/media/amax/PS2000/ral/crop_1"
+        output_folder = "/media/amax/PS2000/ral/crop_2"
         # output_folder = "/media/amax/AE0E2AFD0E2ABE69/datasets/outputs/FPVLoc_depth_weixing"
         if not os.path.exists(output_folder):
             os.makedirs(output_folder)
@@ -307,6 +307,7 @@ class DualProcessTask:
     def rendering_worker(self):
         import torch
         from pixloc.crop.ray_casting import TargetLocation
+        print(f"@@ROLE map pid={os.getpid()}@@", flush=True)
         # === 1. 配置路径 ===
         # ref_DOM_path = "/media/amax/AE0E2AFD0E2ABE69/datasets/DSM/feicuiwan/feicuiwan/fcw_hangtian_DOM.tif"
         # ref_DSM_path = "/media/amax/AE0E2AFD0E2ABE69/datasets/DSM/0.5/0.5/hangtianDSM.tif"
@@ -474,6 +475,7 @@ class DualProcessTask:
     # ---------------- 定位线程 ----------------
     def localization_worker(self):
         from pixloc.localization import RenderLocalizer, SimpleTracker
+        print(f"@@ROLE loc pid={os.getpid()}@@", flush=True)
         localizer = RenderLocalizer(self.conf)
         self._disable_optimizer_debug_prints(localizer)
         results = []   # 存盘缓冲
