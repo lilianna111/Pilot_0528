@@ -16,7 +16,7 @@ from pprint import pformat
 from pixloc.pixlib.geometry import Camera, Pose
 from pixloc.utils.eval import evaluate_xyz, evaluate_XYZ_EULER, evaluate, euler_angles_to_matrix_ECEF_w2c
 from pixloc.utils.get_depth import get_3D_samples_v3, pad_to_multiple, generate_render_camera, get_3D_samples_v2
-from pixloc.utils.transform import euler_angles_to_matrix_ECEF, pixloc_to_osg, WGS84_to_ECEF
+from pixloc.utils.transform import euler_angles_to_matrix_ECEF, pixloc_to_osg, WGS84_to_ECEF, ECEF_to_WGS84
 from pixloc.utils import video_generation
 from pixloc.pixlib.datasets.view import read_image_list
 import time
@@ -227,10 +227,15 @@ class DualProcessTask:
         # 是否padding, num init  pose
         self.num_init_pose = default_confs['num_init_pose']
         self.padding = default_confs['padding']
-        self.euler_angles, self.translation, self.origin = get_init(self.gt_pose)
+        self.gt_init_euler, self.gt_init_translation, self.origin = get_init(self.gt_pose)
+        self.euler_angles, self.translation = self._make_noisy_initial_pose(
+            self.gt_init_euler,
+            self.gt_init_translation,
+        )
         self.render_config['init_rot'], self.render_config['init_trans'] = self.euler_angles, self.translation
         default_confs['refine']['origin'] = self.origin
         self.gt_pose_dict = load_poses(self.gt_pose, origin = self.origin)
+        self.vis_merge_npz = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vis", "vis_merge_my_frame0.npz")
         
         self.device = 'cuda'
         self.origin = torch.tensor(self.origin, device=self.device)
@@ -238,6 +243,45 @@ class DualProcessTask:
 
         self.pose_q.put_nowait((self.euler_angles, self.translation))
         self.pose_q.put_nowait((self.euler_angles, self.translation))
+
+    @staticmethod
+    def _make_noisy_initial_pose(gt_euler, gt_translation):
+        pose_noise_m = 2.0
+        yaw_noise_deg = 2.0
+        noisy_euler = [float(v) for v in gt_euler]
+        noisy_euler[2] += yaw_noise_deg
+        noisy_ecef = np.asarray(WGS84_to_ECEF(gt_translation), dtype=np.float64)
+        noisy_ecef[0] += pose_noise_m
+        noisy_ecef[1] += pose_noise_m
+        noisy_translation = [float(v) for v in ECEF_to_WGS84(noisy_ecef)]
+        return noisy_euler, noisy_translation
+
+    def _save_vis_merge_frame0_npz(self, idx, img_path, ret, gt_euler, gt_trans, prior_euler, prior_trans):
+        if idx != 0 or 'vis_merge_pose_stages' not in ret:
+            return
+        os.makedirs(os.path.dirname(self.vis_merge_npz), exist_ok=True)
+        pose_stages = list(ret['vis_merge_pose_stages'])
+        loss_stages = list(ret['vis_merge_loss_stages'])
+        stage_names = list(ret['vis_merge_stage_names'])
+        payload = {
+            'frame_idx': np.array(idx, dtype=np.int32),
+            'image_name': np.array(os.path.basename(img_path)),
+            'stage_count': np.array(len(pose_stages), dtype=np.int32),
+            'stage_names': np.asarray(stage_names),
+            'gt_euler': np.asarray(gt_euler, dtype=np.float64),
+            'gt_trans': np.asarray(gt_trans, dtype=np.float64),
+            'prior_euler': np.asarray(prior_euler, dtype=np.float64),
+            'prior_trans': np.asarray(prior_trans, dtype=np.float64),
+            'display_init_count': np.array(200, dtype=np.int32),
+            'coarse_topk': np.array(128, dtype=np.int32),
+            'seed_min': np.array(-10.0, dtype=np.float32),
+            'seed_max': np.array(10.0, dtype=np.float32),
+            'seed_step': np.array(2.0, dtype=np.float32),
+        }
+        for stage_idx, (poses, losses) in enumerate(zip(pose_stages, loss_stages)):
+            payload[f'poses_stage_{stage_idx}'] = np.asarray(poses, dtype=np.float64)
+            payload[f'losses_stage_{stage_idx}'] = np.asarray(losses, dtype=np.float32)
+        np.savez_compressed(self.vis_merge_npz, **payload)
 
     @staticmethod
     def _normalize_pose_name(name):
@@ -583,6 +627,7 @@ class DualProcessTask:
                 if not warned_missing_angle:
                     logging.warning(f"GT 角度数量({len(gt_roll_list)})少于图像数量({len(self.img_list)}), 后续帧将不使用 gt_roll 和 gt_pitch")
                     warned_missing_angle = True
+            self.last_frame_info['vis_merge_capture'] = (idx == 0)
             current_n = p2d_r_final.shape[-2] # 获取过滤后的点数
             visible_r_final = torch.ones((1, current_n), dtype=torch.bool, device=self.device)
             ret = localizer.run_query(
@@ -662,6 +707,15 @@ class DualProcessTask:
                 img_path,
                 pred_trans,
                 pred_euler,
+            )
+            self._save_vis_merge_frame0_npz(
+                idx,
+                img_path,
+                ret,
+                gt_euler,
+                gt_trans,
+                render_euler,
+                render_trans,
             )
             use_gt_reset = (
                 err_t is not None

@@ -302,7 +302,8 @@ class BaseRefiner:
         optimizer_t0 = time.perf_counter()
         ret = self.refine_pose_using_features(features_query, scales_query,
                                             qcamera_modified, T_query_initial_poses, ref_camera_modified, T_render,
-                                            features_ref_dense, scales_ref, p2d_r=p2d_r,visible_r=visible_r, p3d = Points_3D_ECEF, gt_depth=gt_depth, gt_roll=gt_roll, gt_pitch=gt_pitch, dd=dd, mul=mul, origin=self.origin, dsm_path=dsm_path, render_T_ecef=render_T_ecef)
+                                            features_ref_dense, scales_ref, p2d_r=p2d_r,visible_r=visible_r, p3d = Points_3D_ECEF, gt_depth=gt_depth, gt_roll=gt_roll, gt_pitch=gt_pitch, dd=dd, mul=mul, origin=self.origin, dsm_path=dsm_path, render_T_ecef=render_T_ecef,
+                                            capture_vis_merge=bool(last_frame_info.get('vis_merge_capture', False)))
         # if self.last_feature_query is not None:
         #     self.last_last_feature_query = copy.deepcopy(self.last_feature_query)
         # self.last_feature_query = copy.deepcopy(features_query)
@@ -359,6 +360,11 @@ class BaseRefiner:
             T_opt_c2w = T_opt_c2w.numpy()
             
             T_opt_c2w_ = T_opt_c2w[pose_index]
+            if ret.get('vis_merge_pose_stages'):
+                final_loss = overall_loss[pose_index].detach().cpu().numpy().reshape(1).astype(np.float32)
+                ret['vis_merge_pose_stages'] = ret['vis_merge_pose_stages'][:3] + [T_opt_c2w_[None, ...]]
+                ret['vis_merge_loss_stages'] = ret['vis_merge_loss_stages'][:3] + [final_loss]
+                ret['vis_merge_stage_names'] = ret['vis_merge_stage_names'][:3] + ['Final Pose']
             # print('pose_index:',pose_index)
             euler_angles_refined, translation_refined, T_ECEF_estimated, kf_current_frame_es_pose = pixloc_to_osg(T_opt_c2w_)
 
@@ -433,6 +439,7 @@ class BaseRefiner:
                                    origin=None,
                                    dsm_path=None,
                                    render_T_ecef=None,
+                                   capture_vis_merge=False,
                                    ) -> Dict:
         """Perform the pose refinement using given dense query feature-map.
         """
@@ -464,6 +471,23 @@ class BaseRefiner:
 
         T_i = T_initial_pose_candidates
         ret = {'T_init': T_initial_pose_candidates}
+        vis_merge_pose_stages = []
+        vis_merge_loss_stages = []
+        vis_merge_stage_names = []
+
+        def _capture_vis_stage(name, poses, losses=None):
+            if not capture_vis_merge:
+                return
+            poses_c2w = build_c2w_batch(poses, dd, mul, origin).detach().cpu().numpy()
+            vis_merge_pose_stages.append(poses_c2w)
+            if losses is None:
+                loss_np = np.full((poses_c2w.shape[0],), np.nan, dtype=np.float32)
+            else:
+                loss_np = losses.detach().cpu().numpy().astype(np.float32)
+            vis_merge_loss_stages.append(loss_np)
+            vis_merge_stage_names.append(name)
+
+        _capture_vis_stage('Initial Seeds', T_i)
         optimizer_level_times_ms = []
         optimizer_level_detail_ms = []
         # We will start with the low res feature map first
@@ -557,6 +581,9 @@ class BaseRefiner:
                 return {**ret, 'success': False}
 
             T_i = T_opt  #!?
+            stage_name = f'LM Level {level}'
+            stage_poses = T_i
+            stage_losses = overall_loss
             # Keep the full candidate set for the coarsest level, then retain
             # only the best poses for finer levels to reduce later-stage cost.
             if idx == 0 and T_i.shape[0] > 128:
@@ -571,6 +598,10 @@ class BaseRefiner:
                 keep_k = min(128, loss_for_rank.shape[0])
                 keep_idx = torch.topk(loss_for_rank, k=keep_k, largest=False).indices
                 T_i = T_i[keep_idx]
+                stage_poses = T_i
+                stage_losses = loss_for_rank[keep_idx]
+                stage_name = f'Coarse Top {keep_k}'
+            _capture_vis_stage(stage_name, stage_poses, stage_losses)
             optimizer_level_times_ms.append(float((time.perf_counter() - level_t0) * 1e3))
             optimizer_level_detail_ms.append({
                 'level': int(level),
@@ -586,7 +617,7 @@ class BaseRefiner:
             })
             # end_time2 = time.time()
             # print('LM-计算： ', end_time2 - start_time, idx)
-        return {
+        out = {
             'success': True,
             'T_opt': T_opt,
             'overall_loss': overall_loss,
@@ -594,6 +625,11 @@ class BaseRefiner:
             'optimizer_level_times_ms': optimizer_level_times_ms,
             'optimizer_level_detail_ms': optimizer_level_detail_ms,
         }
+        if capture_vis_merge:
+            out['vis_merge_pose_stages'] = vis_merge_pose_stages[:4]
+            out['vis_merge_loss_stages'] = vis_merge_loss_stages[:4]
+            out['vis_merge_stage_names'] = vis_merge_stage_names[:4]
+        return out
 
   
     def dense_feature_extraction(self, image: np.array, image_scale: int = 1) -> Tuple[List[torch.Tensor], List[int]]:

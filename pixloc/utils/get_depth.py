@@ -506,22 +506,9 @@ def generate_rotvecs_cuda_sym3d(
             # 只有一个元素 0
             return pos
 
-    # pitch_vals = _symmetric_range(max_pitch, pitch_step)  # 形如 [ -max, ..., 0, ..., +max ]
-    # yaw_vals   = _symmetric_range(max_yaw,   yaw_step)
-    # roll_vals  = _symmetric_range(max_roll,  roll_step)
-    # pitch_vals = torch.tensor([15, 13, 11, 9, 7, 5, 3, 1, -1, -3, -5, -7, -9, -11, -13, -15]).to(device)
-    # yaw_vals = torch.tensor([15, 13, 11, 9, 7, 5, 3, 1, -1, -3, -5, -7, -9, -11, -13, -15]).to(device)
-    # roll_vals = torch.tensor([-1, 0, 1]).to(device)
-    # pitch_vals = torch.tensor([5,4,3,2, 1, 0, -1, -2, -3, -4, -5]).to(device)
-    # yaw_vals = torch.tensor([5,4,3,2, 1, 0, -1, -2, -3, -4, -5]).to(device)
-    
-    # pitch_vals = torch.tensor([11, 9, 7, 5, 3, 1, -1, -3, -5, -7, -9, -11]).to(device)
-    yaw_vals = torch.tensor([11, 9, 7, 5, 3, 1, -1, -3, -5, -7, -9, -11]).to(device)
-    # pitch_vals = torch.tensor([7, 5, 3, 1, -1, -3, -5, -7]).to(device)
-    # yaw_vals = torch.tensor([7, 5, 3, 1, -1, -3, -5, -7]).to(device)
-    pitch_vals = torch.tensor([0]).to(device)
-    roll_vals = torch.tensor([0]).to(device)
-    # yaw_vals = torch.tensor([0]).to(device)
+    pitch_vals = _symmetric_range(max_pitch, pitch_step)
+    yaw_vals   = _symmetric_range(max_yaw,   yaw_step)
+    roll_vals  = _symmetric_range(max_roll,  roll_step)
 
     # ------- 2. 使用 meshgrid 生成三维网格 -------
     P, Y, R = torch.meshgrid(
@@ -1241,9 +1228,9 @@ def get_3D_samples_v3(mkpts_r, depth_mat, T_c2w, camera, euler_angles, translati
         base_pitch=query_euler_angles[0], 
         base_roll=query_euler_angles[1], 
         base_yaw=query_euler_angles[2], 
-        max_pitch=15.0, pitch_step=2.0, 
-        max_yaw=15.0, yaw_step=2.0, 
-        max_roll=1.0, roll_step=1.0
+        max_pitch=0.0, pitch_step=2.0, 
+        max_yaw=10.0, yaw_step=2.0, 
+        max_roll=0.0, roll_step=2.0
     )
     
     # 1.2 位置撒种子 (在 ECEF 坐标系下)
@@ -1270,7 +1257,7 @@ def get_3D_samples_v3(mkpts_r, depth_mat, T_c2w, camera, euler_angles, translati
     min_offset_angle = 0.0
     max_offset_angle = 0.0
     min_offset_translation = 0.0
-    max_offset_translation = 1.0 
+    max_offset_translation = 0.0 
 
     # --- 2. 预处理 Render 相机参数 ---
     # 保存原始的ECEF平移向量（用于深度损失计算）
