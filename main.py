@@ -164,7 +164,8 @@ class DualProcessTask:
         self.mul = self.refine_conf['mul']
         # self.estimated_pose = os.path.join(folder_path, 'estimation', 'FPVLoc@'+output_name +'.txt') #'FPVLoc@'+ dataset_name +'.txt'
         # output_folder = "/media/amax/AE0E2AFD0E2ABE69/datasets/outputs/FPVLoc_depth"
-        output_folder = "/media/amax/PS2000/ral/crop_1"
+        # output_folder = "/media/amax/PS2000/ral/crop_1"
+        output_folder = "/media/amax/PS2000/rebuttal/0906"
         # output_folder = "/media/amax/AE0E2AFD0E2ABE69/datasets/outputs/FPVLoc_depth_weixing"
         if not os.path.exists(output_folder):
             os.makedirs(output_folder)

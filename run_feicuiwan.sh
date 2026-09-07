@@ -73,7 +73,7 @@ target_names=(
   
   # "DJI_20250612173353_0002_V_test"
 
-  # "DJI_20250612182732_0001_V"
+  "DJI_20250612182732_0001_V"
   # # "DJI_20250612174308_0001_V"
   # # "DJI_20250612182017_0001_V"
   # "DJI_20250612183852_0005_V"
@@ -84,7 +84,8 @@ target_names=(
   # "DJI_20250612194622_0018_V"
   # # "DJI_20250612174308_0001_V"
   # # "DJI_20250612194622_0018_V_1"
-  "DJI_20250612182017_0001_V"
+  # "DJI_20250612182017_0001_V"
+  
   # "DJI_20250612174308_0001_V"
 
 
@@ -138,8 +139,8 @@ for target_name in "${target_names[@]}"; do
     echo "trans : $trans"
 
     echo "--- fpvloc"
-    python /home/amax/Documents/code/pilot_ral/PiLoT_1_0528/PiLoT/PiLoT/main.py \
-      --config "/home/amax/Documents/code/pilot_ral/PiLoT_1_0528/PiLoT/PiLoT/configs/feicuiwan_m4t.yaml" \
+    python /home/amax/Documents/code/pilot_v2/pilot_v2_60ms/Pilot_0528/main.py \
+      --config "/home/amax/Documents/code/pilot_v2/pilot_v2_60ms/Pilot_0528/configs/feicuiwan_m4t.yaml" \
       --init_euler "$euler" \
       --init_trans "$trans" \
       --name "$target_name"

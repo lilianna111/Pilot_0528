@@ -14,7 +14,7 @@ from .tracker import BaseTracker
 from ..pixlib.geometry import Pose, Camera
 from ..pixlib.datasets.view import read_image
 from ..utils.data import Paths
-from ..utils.osg import osg_render
+# from ..utils.osg import osg_render
 from ..utils.transform import kf_predictor, pixloc_to_osg, orthogonalize_rotation_matrix, move_inputs_to_cuda, visualize_points_on_images
 from ..utils.get_depth import pad_to_multiple, zero_pad
 logger = logging.getLogger(__name__)
